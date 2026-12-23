@@ -5,6 +5,7 @@ Ordner-Auswahl die Herkunft mitfuehrt und dass jedes fertige File in der Liste
 eine Rueckmeldung bekommt.
 """
 import os
+from collections import Counter
 
 import pytest
 
@@ -16,8 +17,11 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 # (libEGL/libGL). Ein Fehlschlag auf Modulebene waere ein Collection-Error und
 # damit ein roter Build statt eines sauberen Skips.
 pytest.importorskip("PyQt6.QtWidgets")
-from PyQt6.QtWidgets import QApplication            # noqa: E402
+from PyQt6.QtCore import QPoint, QRect, QSettings, QTimer    # noqa: E402
+from PyQt6.QtGui import QColor, QPalette            # noqa: E402
+from PyQt6.QtWidgets import QApplication, QLabel    # noqa: E402
 
+from audionormalizer.batch import BatchResult       # noqa: E402
 from audionormalizer.gui.app import NormalizerApp   # noqa: E402
 from audionormalizer.models import FileResult       # noqa: E402
 
@@ -32,10 +36,15 @@ def qapp():
 
 
 @pytest.fixture
-def window(qapp, monkeypatch):
+def window(qapp, monkeypatch, tmp_path):
     # FFmpeg-Suche im Test nicht ausfuehren (langsam, umgebungsabhaengig).
     monkeypatch.setattr("audionormalizer.gui.app.ffmpeg_locator.locate",
                         lambda *_a, **_k: None)
+    # Eigene Einstellungsdatei: schon das Oeffnen einer Meldung nimmt dem
+    # FFmpeg-Feld den Fokus und speichert dessen Inhalt - sonst in den echten
+    # Einstellungen des Entwicklers.
+    monkeypatch.setattr("audionormalizer.gui.app.QSettings", lambda *_a: QSettings(
+        str(tmp_path / "settings.ini"), QSettings.Format.IniFormat))
     win = NormalizerApp()
     # Ohne show() melden alle Kind-Widgets isVisible()==False und die
     # Geometrie ist unbestimmt - Layout-Regressionen waeren nicht pruefbar.
@@ -149,3 +158,104 @@ def test_clear_files_resets_all_state(window, tmp_path):
     window.clear_files()
     assert window.all_files == [] and window.file_bases == {} and window.list_rows == {}
     assert window.file_list.count() == 0
+
+
+# --------------------------------------------------------------------------- #
+# Lesbarkeit der Meldungsfenster im hellen und dunklen System-Theme
+# --------------------------------------------------------------------------- #
+_MIN_CONTRAST = 4.5                                 # WCAG AA, normaler Text
+_SYSTEM_THEMES = {                                  # (Hintergrund, Text)
+    "hell": ("#f0f0f0", "#000000"),
+    "dunkel": ("#202020", "#ffffff"),
+}
+# Fenstertitel -> Ausloeser ueber den echten App-Pfad.
+_MESSAGES = {
+    "Abgeschlossen": lambda w: w._on_done(BatchResult(success_count=3)),
+    "Fehler (1)": lambda w: w._on_worker_error("FFmpeg-Fehler"),
+    "Namenskonflikt": lambda w: w._check_collisions(
+        {"a.wav": "o/x.mp3", "b.flac": "o/x.mp3"}, "Zielpfad"),
+    "Keine Audiodateien": lambda w: w.add_paths([]),
+    "Fehler": lambda w: w._on_normalize_clicked(),
+    "Modus nicht verfügbar": lambda w: w._on_normalize_clicked(),
+}
+
+
+@pytest.fixture(params=_SYSTEM_THEMES)
+def system_theme(qapp, request):
+    """Setzt die Farben, die das System im hellen/dunklen Modus vorgibt."""
+    background, text = (QColor(c) for c in _SYSTEM_THEMES[request.param])
+    previous = qapp.palette()
+    palette = QPalette()
+    for role in ("Window", "Base", "Button"):
+        palette.setColor(QPalette.ColorRole[role], background)
+    for role in ("WindowText", "Text", "ButtonText"):
+        palette.setColor(QPalette.ColorRole[role], text)
+    qapp.setPalette(palette)
+    yield request.param
+    qapp.setPalette(previous)
+
+
+def _capture_message(trigger):
+    """Fotografiert den Text der Meldung, die ``trigger`` oeffnet.
+
+    Die Meldung blockiert in exec(). Deshalb greift ein Timer das modale Fenster
+    ab und schliesst es wieder. Rueckgabe: Liste aus (Titel, Bild des Textes).
+    """
+    shots = []
+
+    def shoot():
+        box = QApplication.activeModalWidget()
+        if box is None:
+            return
+        try:
+            label = box.findChild(QLabel, "qt_msgbox_label")
+            if label is not None:
+                area = QRect(label.mapTo(box, QPoint(0, 0)), label.size())
+                shots.append((box.windowTitle(), box.grab(area).toImage()))
+        finally:
+            box.done(0)
+
+    timer = QTimer()
+    timer.timeout.connect(shoot)
+    timer.start(10)
+    trigger()
+    timer.stop()
+    return shots
+
+
+def _contrast(a, b):
+    """Kontrastverhaeltnis zweier Farben nach WCAG 2."""
+    def luminance(color):
+        r, g, b = (c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+                   for c in (color.redF(), color.greenF(), color.blueF()))
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+    low, high = sorted((luminance(a), luminance(b)))
+    return (high + 0.05) / (low + 0.05)
+
+
+def _text_contrast(image):
+    """Kontrast der Schrift zum Grund: haeufigste Farbe gegen die fernste."""
+    pixels = Counter(image.pixel(x, y) for y in range(image.height())
+                     for x in range(image.width()))
+    background = QColor(pixels.most_common(1)[0][0])
+    return max(_contrast(QColor(p), background) for p in pixels)
+
+
+@pytest.mark.parametrize("title", _MESSAGES)
+def test_message_text_readable_in_system_theme(system_theme, window, title):
+    """Regression: im Windows-Dunkelmodus stand die Fertig-Meldung dunkelgrau
+    auf dunklem Grund. Das Stylesheet des Fensters faerbt auch die Schrift
+    seiner Meldungen, deren Hintergrund kam aber aus dem System-Theme."""
+    window._error_dialogs = 0
+    if title in ("Fehler", "Modus nicht verfügbar"):
+        window.add_files(["a.wav"])
+    if title == "Modus nicht verfügbar":
+        window.tools = object()                     # sonst meldet er FFmpeg
+        window.combo_mode.setCurrentIndex(2)        # Hybrid
+
+    shots = _capture_message(lambda: _MESSAGES[title](window))
+
+    assert [shown for shown, _ in shots] == [title]
+    ratio = _text_contrast(shots[0][1])
+    assert ratio >= _MIN_CONTRAST, (
+        f"{title} ({system_theme}): Kontrast {ratio:.2f}:1")

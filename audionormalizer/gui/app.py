@@ -26,8 +26,11 @@ from ..models import (
 from .widgets import CustomDoubleSpinBox, CustomLineEdit, DropZone
 from .worker import NormalizeWorker
 
+# Gilt auch für die Meldungsfenster (Kinder des Hauptfensters). Sie brauchen
+# denselben hellen Grund, sonst steht die feste dunkle Schrift im
+# Windows-Dunkelmodus auf dem dunklen Grund des Systems.
 _STYLESHEET = """
-QMainWindow { background-color: #f5f6f7; }
+QMainWindow, QMessageBox { background-color: #f5f6f7; }
 QWidget { font-family: 'Segoe UI', Arial, sans-serif; font-size: 14px; }
 QPushButton {
     background-color: #0078d4; color: white; border: none;
