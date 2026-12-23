@@ -168,15 +168,30 @@ _SYSTEM_THEMES = {                                  # (Hintergrund, Text)
     "hell": ("#f0f0f0", "#000000"),
     "dunkel": ("#202020", "#ffffff"),
 }
-# Fenstertitel -> Ausloeser ueber den echten App-Pfad.
+
+
+def _start_without_ffmpeg(window):
+    window.add_files(["a.wav"])
+    window._on_normalize_clicked()
+
+
+def _start_hybrid_with_one_file(window):
+    window.tools = object()                         # sonst meldet er FFmpeg
+    window.combo_mode.setCurrentIndex(2)            # Hybrid
+    window.add_files(["a.wav"])
+    window._on_normalize_clicked()
+
+
+# Textanfang -> Ausloeser ueber den echten App-Pfad. Nicht der Fenstertitel:
+# den verwirft Qt bei Meldungen auf macOS.
 _MESSAGES = {
-    "Abgeschlossen": lambda w: w._on_done(BatchResult(success_count=3)),
-    "Fehler (1)": lambda w: w._on_worker_error("FFmpeg-Fehler"),
-    "Namenskonflikt": lambda w: w._check_collisions(
+    "Fertig!": lambda w: w._on_done(BatchResult(success_count=3)),
+    "Datei defekt": lambda w: w._on_worker_error("Datei defekt"),
+    "1 Zielpfad(e)": lambda w: w._check_collisions(
         {"a.wav": "o/x.mp3", "b.flac": "o/x.mp3"}, "Zielpfad"),
-    "Keine Audiodateien": lambda w: w.add_paths([]),
-    "Fehler": lambda w: w._on_normalize_clicked(),
-    "Modus nicht verfügbar": lambda w: w._on_normalize_clicked(),
+    "In der Auswahl": lambda w: w.add_paths([]),
+    "FFmpeg wurde nicht gefunden": _start_without_ffmpeg,
+    "Der Hybrid-Modus": _start_hybrid_with_one_file,
 }
 
 
@@ -199,7 +214,7 @@ def _capture_message(trigger):
     """Fotografiert den Text der Meldung, die ``trigger`` oeffnet.
 
     Die Meldung blockiert in exec(). Deshalb greift ein Timer das modale Fenster
-    ab und schliesst es wieder. Rueckgabe: Liste aus (Titel, Bild des Textes).
+    ab und schliesst es wieder. Rueckgabe: Liste aus (Text, Bild des Textes).
     """
     shots = []
 
@@ -211,15 +226,17 @@ def _capture_message(trigger):
             label = box.findChild(QLabel, "qt_msgbox_label")
             if label is not None:
                 area = QRect(label.mapTo(box, QPoint(0, 0)), label.size())
-                shots.append((box.windowTitle(), box.grab(area).toImage()))
+                shots.append((label.text(), box.grab(area).toImage()))
         finally:
             box.done(0)
 
     timer = QTimer()
     timer.timeout.connect(shoot)
     timer.start(10)
-    trigger()
-    timer.stop()
+    try:
+        trigger()
+    finally:                                        # sonst stoert er Folgetests
+        timer.stop()
     return shots
 
 
@@ -241,21 +258,16 @@ def _text_contrast(image):
     return max(_contrast(QColor(p), background) for p in pixels)
 
 
-@pytest.mark.parametrize("title", _MESSAGES)
-def test_message_text_readable_in_system_theme(system_theme, window, title):
+@pytest.mark.parametrize("message", _MESSAGES)
+def test_message_text_readable_in_system_theme(system_theme, window, message):
     """Regression: im Windows-Dunkelmodus stand die Fertig-Meldung dunkelgrau
     auf dunklem Grund. Das Stylesheet des Fensters faerbt auch die Schrift
     seiner Meldungen, deren Hintergrund kam aber aus dem System-Theme."""
-    window._error_dialogs = 0
-    if title in ("Fehler", "Modus nicht verfügbar"):
-        window.add_files(["a.wav"])
-    if title == "Modus nicht verfügbar":
-        window.tools = object()                     # sonst meldet er FFmpeg
-        window.combo_mode.setCurrentIndex(2)        # Hybrid
+    window._error_dialogs = 0                       # setzt sonst der Laufstart
 
-    shots = _capture_message(lambda: _MESSAGES[title](window))
+    shots = _capture_message(lambda: _MESSAGES[message](window))
 
-    assert [shown for shown, _ in shots] == [title]
+    assert len(shots) == 1 and shots[0][0].startswith(message), shots
     ratio = _text_contrast(shots[0][1])
     assert ratio >= _MIN_CONTRAST, (
-        f"{title} ({system_theme}): Kontrast {ratio:.2f}:1")
+        f"{message} ({system_theme}): Kontrast {ratio:.2f}:1")
