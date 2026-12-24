@@ -10,7 +10,7 @@ import json
 import os
 import re
 import struct
-from typing import Optional
+from typing import List, Optional
 
 from . import mp4_length
 from .ffmpeg_locator import FFmpegTools
@@ -51,6 +51,19 @@ def _bits_from_sample_fmt(sfmt: str) -> int:
     return 0
 
 
+def _durations(stderr: str) -> List[float]:
+    """Alle Längenangaben. Ein Tag mit Zeilenumbruch kann weitere vortäuschen."""
+    return [int(h) * 3600 + int(m) * 60 + float(s) for h, m, s in _RE_DURATION.findall(stderr)]
+
+
+def written_duration(file_path: str, tools: FFmpegTools) -> float:
+    """Länge einer geschriebenen Datei. Im Zweifel die kürzeste Angabe: Tags der
+    Quelle stehen auch im Ergebnis und dürfen es nicht vollständig aussehen lassen.
+    """
+    log = run([tools.ffmpeg, "-hide_banner", "-nostdin", "-i", file_path]).stderr or ""
+    return min(_durations(log), default=0.0)
+
+
 def parse_ffmpeg_stream_info(stderr: str) -> AudioInfo:
     """Parst die erste Audio-Stream-Zeile aus ``ffmpeg -i``-stderr."""
     codec = ""
@@ -60,10 +73,9 @@ def parse_ffmpeg_stream_info(stderr: str) -> AudioInfo:
     sample_fmt = ""
     bit_rate = 0
 
-    # Ein Tag mit Zeilenumbruch kann die Zeile nachahmen. Die längste Angabe
-    # zählt, damit er eine abgeschnittene Datei nicht als vollständig ausgibt.
-    duration = max((int(h) * 3600 + int(m) * 60 + float(s)
-                    for h, m, s in _RE_DURATION.findall(stderr)), default=0.0)
+    # Bei der Quelle zählt die längste Angabe, damit ein Tag eine abgeschnittene
+    # Datei nicht als vollständig ausgibt.
+    duration = max(_durations(stderr), default=0.0)
 
     for line in stderr.splitlines():
         if not _RE_AUDIO_LINE.match(line):

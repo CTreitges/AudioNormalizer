@@ -78,18 +78,31 @@ def test_tolerance_is_a_few_codec_blocks(run, tmp_path, ext, rate, missing, ok):
             run(src, info, "00:00:05.00")
 
 
-def test_unknown_progress_falls_back_to_the_written_file(tmp_path, monkeypatch):
-    """``time=N/A``: Dann entscheidet die Länge der geschriebenen Datei."""
-    src = tmp_path / "a.flac"
-    result = str(tmp_path / "out.flac")
-    lengths = {result: AudioInfo(duration=2.0)}
-    monkeypatch.setattr(engine, "probe", lambda path, tools: lengths[path])
-    monkeypatch.setattr("audionormalizer.probe.run",
-                        lambda cmd: subprocess.CompletedProcess(cmd, 1, "", ""))
-    args = engine.FFmpegTools(ffmpeg="ffmpeg"), "time=N/A", result
-    engine._check_complete(str(src), AudioInfo(duration=2.0), *args)
-    with pytest.raises(RuntimeError, match="lesbar nur 2.00 s"):
-        engine._check_complete(str(src), AudioInfo(duration=60.0), *args)
+@pytest.fixture
+def check(monkeypatch):
+    """Prüft mit nachgebauter FFmpeg-Ausgabe über die geschriebene Datei."""
+    def _check(declared, tracks, progress, result_log):
+        monkeypatch.setattr(engine.mp4_length, "audio_seconds", {"src.m4a": tracks}.get)
+        monkeypatch.setattr(engine, "expected_duration", lambda *a: declared)
+        monkeypatch.setattr("audionormalizer.probe.run",
+                            lambda cmd: subprocess.CompletedProcess(cmd, 1, "", result_log))
+        engine._check_complete("src.m4a", AudioInfo(), engine.FFmpegTools(ffmpeg="ffmpeg"), progress, "out.ogg")
+    return _check
+
+
+def test_unknown_progress_falls_back_to_the_written_file(check):
+    check(2.0, [], "time=N/A", "  Duration: 00:00:02.00, start: 0")
+    for log in ("  Duration: 00:00:02.00, start: 0", ""):
+        with pytest.raises(RuntimeError, match="unvollständig"):
+            check(60.0, [], "time=N/A", log)
+
+
+def test_several_tracks_are_judged_by_the_written_file(check):
+    """Ältere FFmpeg-Versionen melden nur, wie weit die kürzeste Spur reicht."""
+    check(7.0, [2.0, 7.0], "time=00:00:02.00", "  Duration: 00:00:07.00, start: 0")
+    fake = "    x\n  Duration: 09:00:00.00, start: x\n"
+    with pytest.raises(RuntimeError, match="lesbar nur 3.00 s"):
+        check(7.0, [2.0, 7.0], "time=00:00:03.00", fake + "  Duration: 00:00:03.00, start: 0")
 
 
 def test_estimated_or_unknown_durations_are_not_compared(run, tmp_path):
@@ -99,7 +112,6 @@ def test_estimated_or_unknown_durations_are_not_compared(run, tmp_path):
     warning = "[mp3 @ 0000] Estimating duration from bitrate, this may be inaccurate"
     assert run(src, AudioInfo(duration=60.0), "00:00:40.00", warning).success
     assert run(src, AudioInfo(duration=0.0), "00:00:40.00").success
-    assert run(src, AudioInfo(duration=60.0), "N/A").success
 
 
 @pytest.mark.parametrize("declared", [0, 0x7FFFF000, 0x80000000, 0xFFFFFFFF])
@@ -351,9 +363,12 @@ def test_two_audio_tracks_converted_to_ogg(tmp_path, tools, lengths):
     subprocess.run([tools.ffmpeg, "-v", "error", "-nostdin", *inputs, "-map", "0", "-map", "1",
                     *M4A, str(src)], check=True)
     assert engine.normalize_file(str(src), str(out), PEAK, tools).success
-    cut.write_bytes(src.read_bytes()[: int(src.stat().st_size * 0.8)])
-    with pytest.raises(RuntimeError, match="unvollständig"):
-        engine.normalize_file(str(cut), str(out), PEAK, tools)
+    subprocess.run([tools.ffmpeg, "-v", "error", "-nostdin", "-i", str(src), "-map", "0", "-c", "copy", *M4A,
+                    "-metadata", "x\n  Duration: 09:00:00.00, start=x", str(cut)], check=True)
+    for full in (src, cut):  # ohne und mit einem Tag, der eine Länge vortäuscht
+        cut.write_bytes(full.read_bytes()[: int(full.stat().st_size * 0.8)])
+        with pytest.raises(RuntimeError, match="unvollständig"):
+            engine.normalize_file(str(cut), str(out), PEAK, tools)
 
 
 @pytest.mark.parametrize("behind", ["APE-Tag", "zweite MP3"])

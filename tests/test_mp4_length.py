@@ -114,6 +114,13 @@ def test_unusable_files_have_no_length(seconds, tmp_path):
         assert read_tracks(str(other)) is None
 
 
+def test_a_broken_directory_is_still_an_mp4(seconds, tmp_path):
+    """Dann zählt FFmpegs Länge, und kein nachgeahmtes Video schaltet sie ab."""
+    assert seconds(track([(2, 1000)]), box(b"trak")) == []
+    assert read_tracks(str(tmp_path / "a.m4a")) == ([], False)
+    assert expected_duration(str(tmp_path / "a.m4a"), AudioInfo(duration=60.0), None, 40.0) == 60.0
+
+
 def test_old_files_without_a_type_box_are_read(seconds):
     assert seconds(track([(2, 1000)]), ftyp=b"") == 2.0
 

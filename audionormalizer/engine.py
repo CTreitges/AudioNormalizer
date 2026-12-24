@@ -22,7 +22,7 @@ from .ffmpeg_locator import FFmpegTools
 from .models import (
     LOSSLESS_EXTS, AudioInfo, FileResult, Measurement, Mode, NormalizeParams,
 )
-from .probe import expected_duration, probe
+from .probe import expected_duration, probe, written_duration
 from .procutil import CancelledError, run_cancellable
 from . import backups, mp4_length
 from . import measure as _measure
@@ -301,10 +301,9 @@ def _check_complete(file_path: str, info: AudioInfo, tools: FFmpegTools,
     else:
         written = _written_seconds(ffmpeg_log)
         if written is None or len(declared) > 1:
-            # "time=N/A", oder mehrere Spuren: Da melden ältere Versionen nur die
-            # kürzeste. Die Länge der ganzen Datei nennt FFmpeg, ffprobe nur die
-            # der ersten Spur.
-            written = probe(result_path, FFmpegTools(ffmpeg=tools.ffmpeg)).duration
+            # "time=N/A", oder mehrere Spuren: Da melden ältere Versionen nur, wie
+            # weit die kürzeste reicht. Dann entscheidet die geschriebene Datei.
+            written = written_duration(result_path, tools)
         pairs = [(expected_duration(file_path, info, tools, written + allowed), written)]
     for expected, written in pairs:
         if expected is not None and expected - written > allowed:

@@ -15,6 +15,8 @@ from typing import BinaryIO, Dict, Iterator, List, Optional, Tuple
 _MAX_BOXES = 10_000
 _MAX_TABLE_BYTES = 1024 * 1024
 
+_BROKEN = (KeyError, IndexError, ValueError, ZeroDivisionError, struct.error)
+
 _Box = Tuple[bytes, int, int]  # Name, Anfang und Ende des Inhalts
 
 
@@ -83,27 +85,36 @@ def _track_seconds(fh: BinaryIO, track: Dict[bytes, _Box], movie_scale: int) -> 
                for length, begin in edits)
 
 
+def _read_directory(fh: BinaryIO, moov: _Box) -> Tuple[List[float], bool]:
+    parts = _children(fh, moov)
+    tracks = [_children(fh, box) for box in islice(_boxes(fh, moov[1], moov[2]), _MAX_BOXES)
+              if box[0] == b"trak"]
+    kinds = [_kind(fh, track) for track in tracks]
+    seconds: List[float] = []
+    if b"mvex" not in parts:  # sonst folgen weitere Blöcke hinter dem Verzeichnis
+        scale = _timescale(_read(fh, parts[b"mvhd"]))
+        seconds = [_track_seconds(fh, track, scale)
+                   for track, kind in zip(tracks, kinds) if kind == b"soun"]
+    return seconds if all(seconds) else [], b"vide" in kinds
+
+
 def read_tracks(file_path: str) -> Optional[Tuple[List[float], bool]]:
     """Dauer jeder Tonspur in Sekunden und ob es eine Bildspur gibt.
 
-    ``None``, wenn das Verzeichnis nicht lesbar ist. Die Liste ist leer, wenn es
-    nicht alle Tonblöcke nennt, weil sie über die Datei verteilt stehen.
+    ``None``, wenn die Datei kein Verzeichnis hat, also kein MP4 ist. Die Liste
+    ist leer, wenn es nicht alle Tonblöcke nennt (sie stehen über die Datei
+    verteilt) oder beschädigt ist.
     """
     try:
         with open(file_path, "rb") as fh:
-            end = fh.seek(0, os.SEEK_END)
-            moov = _children(fh, (b"", 0, end))[b"moov"]
-            parts = _children(fh, moov)
-            tracks = [_children(fh, box) for box in islice(_boxes(fh, moov[1], moov[2]), _MAX_BOXES)
-                      if box[0] == b"trak"]
-            kinds = [_kind(fh, track) for track in tracks]
-            seconds: List[float] = []
-            if b"mvex" not in parts:  # sonst folgen weitere Blöcke hinter dem Verzeichnis
-                scale = _timescale(_read(fh, parts[b"mvhd"]))
-                seconds = [_track_seconds(fh, track, scale)
-                           for track, kind in zip(tracks, kinds) if kind == b"soun"]
-            return seconds if all(seconds) else [], b"vide" in kinds
-    except (OSError, KeyError, IndexError, ValueError, ZeroDivisionError, struct.error):
+            moov = _children(fh, (b"", 0, fh.seek(0, os.SEEK_END))).get(b"moov")
+            if moov is None:
+                return None
+            try:
+                return _read_directory(fh, moov)
+            except _BROKEN:
+                return [], False
+    except (OSError, *_BROKEN):
         return None
 
 
