@@ -63,9 +63,10 @@ def test_complete_sources_pass(run, tmp_path):
 
 @pytest.mark.parametrize("ext, rate, missing, ok", [
     ("flac", 44100, 0.04, True), ("flac", 44100, 0.07, False), ("flac", 8000, 0.07, False),
-    ("mp3", 44100, 0.13, True), ("mp3", 44100, 0.16, False),
-    ("m4a", 8000, 0.55, True), ("m4a", 8000, 0.58, False),
-    ("mp3", 0, 0.13, True), ("mp3", 0, 0.16, False)])
+    ("mp3", 44100, 0.23, True), ("mp3", 44100, 0.25, False),
+    ("m4a", 96000, 0.12, True), ("m4a", 96000, 0.15, False),
+    ("m4a", 8000, 0.44, True), ("m4a", 8000, 0.47, False),
+    ("mp3", 0, 0.23, True), ("mp3", 0, 0.25, False)])
 def test_tolerance_is_a_few_codec_blocks(run, tmp_path, ext, rate, missing, ok):
     src = tmp_path / f"a.{ext}"
     src.write_bytes(b"x")
@@ -141,17 +142,38 @@ def test_a_tag_cannot_shorten_the_duration():
     assert parse_ffmpeg_stream_info(longer).duration == 5.0
 
 
-@pytest.mark.parametrize("ext, line", [
-    ("mp3", "    x\n[mp3 @ 0] Estimating duration from bitrate, this may be inaccurate"),
-    ("mp3", "    Stream #0:9(und): Video: h264, yuv420p"),
-    ("flac", "    Stream #0:9(und): Video: h264, yuv420p"),
-])
-def test_a_tag_cannot_switch_the_check_off(run, tmp_path, ext, line):
+ID3 = b"ID3\4\0\0\0\0\1\0" + bytes(128)  # 128 Bytes Inhalt
+MP3_HEAD = b"\xff\xfb\x90\x00" + bytes(32)
+
+
+@pytest.mark.parametrize("ext, head", [
+    ("flac", b"fLaC"), ("mp3", MP3_HEAD + b"Xing\0\0\0\x0f"), ("mp3", MP3_HEAD + b"VBRI"),
+    ("mp3", ID3 + ID3 + MP3_HEAD + b"Info\0\0\0\1")])
+@pytest.mark.parametrize("line", [
+    "[mp3 @ 0] Estimating duration from bitrate, this may be inaccurate",
+    "    Stream #0:9(und): Video: h264, yuv420p"])
+def test_text_from_ffmpeg_cannot_switch_the_check_off(run, tmp_path, ext, head, line):
+    """Auch vor "Input #0" kann Fremdes stehen, etwa die Art eines Covers."""
     src = tmp_path / f"a.{ext}"
-    src.write_bytes(b"x")
-    log = f"Input #0, {ext}, from 'a':\n  Metadata:\n{line}\n  Stream #0:0: Audio: {ext}"
+    src.write_bytes(head)
+    log = f"{line}\nInput #0, {ext}, from 'a':\n  Metadata:\n{line}\n  Stream #0:0: Audio: {ext}"
     with pytest.raises(RuntimeError, match="unvollständig"):
         run(src, AudioInfo(duration=60.0), "00:00:40.00", log)
+
+
+def test_mp3_head_without_a_block_count_is_an_estimate(run, tmp_path):
+    src = tmp_path / "a.mp3"
+    warning = "[mp3 @ 0] Estimating duration from bitrate, this may be inaccurate"
+    for head in (MP3_HEAD + b"Xing\0\0\0\x0e", MP3_HEAD, ID3, b"ID3"):
+        src.write_bytes(head)
+        assert run(src, AudioInfo(duration=60.0), "00:00:40.00", warning).success
+
+
+def test_audio_in_a_title_is_not_the_stream():
+    log = ("  Metadata:\n    title           : Audio: x, 8000 Hz, mono\n  Duration: 00:00:05.00\n"
+           "  Stream #0:0[0x1](und): Audio: aac (LC), 44100 Hz, stereo, fltp, 128 kb/s")
+    info = parse_ffmpeg_stream_info(log)
+    assert (info.codec_name, info.sample_rate, info.channels) == ("aac", 44100, 2)
 
 
 def test_duration_in_a_tag_is_ignored():
@@ -278,10 +300,50 @@ def test_healthy_variants_pass(tmp_path, tools, ext, options):
     assert engine.normalize_file(str(src), str(tmp_path / f"out.{ext}"), PEAK, tools).success
 
 
-@pytest.mark.parametrize("lengths", [(2, 5), (5, 2)])
-def test_two_audio_tracks_of_different_length_pass(tmp_path, tools, lengths):
-    src = tmp_path / "a.m4a"
+@pytest.mark.parametrize("lengths", [(2, 7), (7, 2)])
+def test_two_audio_tracks_are_checked_one_by_one(tmp_path, tools, lengths):
+    (tmp_path / "src").mkdir()
+    src = tmp_path / "src" / "a.m4a"
     inputs = [arg for d in lengths for arg in ("-f", "lavfi", "-i", f"anoisesrc=d={d}:a=0.3")]
     subprocess.run([tools.ffmpeg, "-v", "error", "-nostdin", *inputs, "-map", "0", "-map", "1",
                     *M4A, str(src)], check=True)
     assert engine.normalize_file(str(src), str(tmp_path / "out.m4a"), PEAK, tools).success
+    # Hier endet nur die lange Spur zu früh, die kurze ist noch ganz da.
+    _assert_rejected(tools, src, 0.8)
+
+
+def test_encoder_delay_named_only_in_a_tag_passes(tmp_path, tools):
+    """iTunes nennt Vorlauf und Auffüllung in ``iTunSMPB`` statt in einer Schnittliste."""
+    smpb = " 00000000 00000840 000001C4 00000000000347FC" + " 00000000" * 8
+    src = _noise(tools, tmp_path / "a.m4a", 5, "-use_editlist", "0", "-metadata", f"iTunSMPB={smpb}")
+    assert engine.normalize_file(str(src), str(tmp_path / "out.m4a"), PEAK, tools).success
+
+
+FRAGMENTS = ["-movflags", "+dash+global_sidx+empty_moov+use_metadata_tags", "-frag_duration", "1000000"]
+
+
+@pytest.mark.parametrize("fake", [None, "Video"])
+def test_fragmented_m4a_is_checked_too(tmp_path, tools, fake):
+    tags = ["-metadata", FAKE_TAGS[fake]] if fake else []
+    (tmp_path / "src").mkdir()
+    src = tmp_path / "src" / "a.m4a"
+    subprocess.run([tools.ffmpeg, "-v", "error", "-nostdin", "-f", "lavfi", "-i", "anoisesrc=d=8:a=0.3",
+                    *tags, *FRAGMENTS, str(src)], check=True)
+    assert engine.normalize_file(str(src), str(tmp_path / "out.m4a"), PEAK, tools).success
+    _assert_rejected(tools, src, 0.5)
+
+
+def test_flac_without_a_length_passes(tmp_path, tools):
+    """Aus einer Pipe geschrieben: Die Zahl der Samples im Kopf bleibt 0."""
+    piped = subprocess.run([tools.ffmpeg, "-v", "error", "-nostdin", "-f", "lavfi", "-i",
+                            "anoisesrc=d=3:a=0.3", "-f", "flac", "-"], check=True, stdout=subprocess.PIPE)
+    src = tmp_path / "a.flac"
+    src.write_bytes(piped.stdout)
+    assert engine.normalize_file(str(src), str(tmp_path / "out.flac"), PEAK, tools).success
+
+
+def test_longer_video_in_ogg_passes(tmp_path, tools):
+    src = tmp_path / "a.ogg"
+    subprocess.run([tools.ffmpeg, "-v", "error", "-nostdin", "-f", "lavfi", "-i", "anoisesrc=d=2:a=0.3",
+                    "-f", "lavfi", "-i", "testsrc=d=5:s=64x64:r=5", "-c:v", "libtheora", str(src)], check=True)
+    assert engine.normalize_file(str(src), str(tmp_path / "out.ogg"), PEAK, tools).success

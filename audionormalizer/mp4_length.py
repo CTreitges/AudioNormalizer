@@ -13,7 +13,7 @@ from typing import BinaryIO, Dict, Iterator, List, Optional, Tuple
 
 # Grenzen gegen kaputte Dateien; echte liegen weit darunter.
 _MAX_BOXES = 10_000
-_MAX_TABLE_BYTES = 8 * 1024 * 1024
+_MAX_TABLE_BYTES = 1024 * 1024
 
 _Box = Tuple[bytes, int, int]  # Name, Anfang und Ende des Inhalts
 
@@ -59,10 +59,13 @@ def _table(payload: bytes, entry: str) -> List[tuple]:
     return list(struct.iter_unpack(entry, payload[8:8 + min(count, len(payload) // size) * size]))
 
 
-def _track_seconds(fh: BinaryIO, track: Dict[bytes, _Box], movie_scale: int) -> Optional[float]:
+def _kind(fh: BinaryIO, track: Dict[bytes, _Box]) -> bytes:
+    """Art der Spur: ``soun`` für Ton, ``vide`` für Bild."""
+    return _read(fh, _children(fh, track[b"mdia"])[b"hdlr"])[8:12]
+
+
+def _track_seconds(fh: BinaryIO, track: Dict[bytes, _Box], movie_scale: int) -> float:
     media = _children(fh, track[b"mdia"])
-    if _read(fh, media[b"hdlr"])[8:12] != b"soun":
-        return None
     scale = _timescale(_read(fh, media[b"mdhd"]))
     samples = _children(fh, _children(fh, media[b"minf"])[b"stbl"])
     # Anzahl mal Länge je Tonblock. Das Feld für die Gesamtdauer kann falsch sein.
@@ -80,11 +83,11 @@ def _track_seconds(fh: BinaryIO, track: Dict[bytes, _Box], movie_scale: int) -> 
                for length, begin in edits)
 
 
-def audio_seconds(file_path: str) -> Optional[float]:
-    """Dauer in Sekunden; ``None``, wenn die Datei kein lesbares Verzeichnis hat.
+def read_tracks(file_path: str) -> Optional[Tuple[List[float], bool]]:
+    """Dauer jeder Tonspur in Sekunden und ob es eine Bildspur gibt.
 
-    Bei mehreren Tonspuren die der kürzesten: Ältere FFmpeg-Versionen melden
-    beim Schreiben nur, wie weit alle Spuren gekommen sind.
+    ``None``, wenn das Verzeichnis nicht lesbar ist. Die Liste ist leer, wenn es
+    nicht alle Tonblöcke nennt, weil sie über die Datei verteilt stehen.
     """
     try:
         with open(file_path, "rb") as fh:
@@ -93,12 +96,21 @@ def audio_seconds(file_path: str) -> Optional[float]:
             if fh.read(4) != b"ftyp":
                 return None
             moov = _children(fh, (b"", 0, end))[b"moov"]
-            movie_scale = _timescale(_read(fh, _children(fh, moov)[b"mvhd"]))
-            tracks = [box for box in islice(_boxes(fh, moov[1], moov[2]), _MAX_BOXES)
+            parts = _children(fh, moov)
+            tracks = [_children(fh, box) for box in islice(_boxes(fh, moov[1], moov[2]), _MAX_BOXES)
                       if box[0] == b"trak"]
-            lengths = [_track_seconds(fh, _children(fh, box), movie_scale) for box in tracks]
-            # 0: Die Blöcke stehen nicht im Verzeichnis, sondern verteilt in der Datei.
-            return min((s for s in lengths if s is not None), default=0.0) or None
+            kinds = [_kind(fh, track) for track in tracks]
+            seconds: List[float] = []
+            if b"mvex" not in parts:  # sonst folgen weitere Blöcke hinter dem Verzeichnis
+                scale = _timescale(_read(fh, parts[b"mvhd"]))
+                seconds = [_track_seconds(fh, track, scale)
+                           for track, kind in zip(tracks, kinds) if kind == b"soun"]
+            return seconds if all(seconds) else [], b"vide" in kinds
     except (OSError, KeyError, IndexError, ValueError, ZeroDivisionError, struct.error):
-        pass
-    return None
+        return None
+
+
+def audio_seconds(file_path: str) -> List[float]:
+    """Dauer jeder Tonspur in Sekunden; leer, wenn die Datei sie nicht nennt."""
+    found = read_tracks(file_path)
+    return found[0] if found else []

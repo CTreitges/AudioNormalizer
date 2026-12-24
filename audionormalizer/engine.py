@@ -24,7 +24,7 @@ from .models import (
 )
 from .probe import expected_duration, probe
 from .procutil import CancelledError, run_cancellable
-from . import backups
+from . import backups, mp4_length
 from . import measure as _measure
 
 
@@ -250,12 +250,17 @@ def build_temp_path(output_path: str) -> str:
 # Fehlt am Ende mehr als erlaubt, war die Quelle abgeschnitten.
 #
 # FFmpeg nennt Zeiten auf 0,01 s genau, und mancher WAV-Kopf zählt ein paar Bytes
-# zu viel: dafür die feste Reserve. MP3, AAC, Vorbis und Opus arbeiten mit ganzen
-# Blöcken und Encoder-Vorlauf, den FFmpeg je nach Datei abzieht oder nicht. Üblich
-# sind bei AAC 2112 Samples Vorlauf, dazu kommt höchstens ein angebrochener Block
-# (HE-AAC 2048, MP3 1152). 4096 Samples decken das knapp, bei 44,1 kHz 0,09 s.
+# zu viel: dafür die feste Reserve.
+#
+# Verlustbehaftete Formate arbeiten mit ganzen Blöcken. Der Encoder stellt Stille
+# voran und füllt den letzten Block auf; die Quelle zählt beides je nach Datei mit,
+# FFmpeg schneidet es ab. Bei AAC sind das üblich 2112 Samples Vorlauf plus bis zu
+# 1023 am Ende, bei HE-AAC mit doppelt so langen Blöcken rund das Doppelte. Vier
+# HE-AAC-Blöcke zu 2048 decken das. HE-AAC gibt es erst ab etwa 22 kHz, darunter
+# genügt die Obergrenze: 3135 Samples sind bei 8 kHz 0,39 s.
 _MISSING_SECONDS = 0.05
-_MISSING_SAMPLES_LOSSY = 4096
+_MISSING_SAMPLES_LOSSY = 4 * 2048
+_MISSING_SECONDS_MAX = 0.45
 
 _RE_TIME = re.compile(r"\btime=(?:(\d+):(\d+):(\d+(?:\.\d+)?)|N/A)")
 
@@ -273,7 +278,8 @@ def _allowed_missing(file_path: str, info: AudioInfo) -> float:
     """Sekunden, die auch bei einer heilen Quelle fehlen dürfen."""
     if file_path.lower().endswith(LOSSLESS_EXTS):
         return _MISSING_SECONDS
-    return _MISSING_SECONDS + _MISSING_SAMPLES_LOSSY / (info.sample_rate or 44100)
+    return min(_MISSING_SECONDS + _MISSING_SAMPLES_LOSSY / (info.sample_rate or 44100),
+               _MISSING_SECONDS_MAX)
 
 
 def _check_complete(file_path: str, info: AudioInfo, tools: FFmpegTools,
@@ -282,16 +288,22 @@ def _check_complete(file_path: str, info: AudioInfo, tools: FFmpegTools,
 
     FFmpeg selbst meldet abgeschnittene Dateien meist als Erfolg (Exit 0).
     """
-    written = _written_seconds(ffmpeg_log)
-    if written is None:  # "time=N/A": dann sagt es die geschriebene Datei
-        written = probe(result_path, tools).duration
     allowed = _allowed_missing(file_path, info)
-    expected = expected_duration(file_path, info, tools, written + allowed)
-    if expected is not None and expected - written > allowed:
-        raise RuntimeError(
-            f"Quelle unvollständig: laut Dateikopf {expected:.2f} s, lesbar nur "
-            f"{written:.2f} s. Die Datei wurde nicht verändert."
-        )
+    declared = mp4_length.audio_seconds(file_path)
+    results = mp4_length.audio_seconds(result_path)
+    if declared and len(declared) == len(results):
+        pairs = list(zip(declared, results))  # M4A nach M4A: jede Tonspur für sich
+    else:
+        written = _written_seconds(ffmpeg_log)
+        if written is None:  # "time=N/A": dann sagt es die geschriebene Datei
+            written = probe(result_path, tools).duration
+        pairs = [(expected_duration(file_path, info, tools, written + allowed), written)]
+    for expected, written in pairs:
+        if expected is not None and expected - written > allowed:
+            raise RuntimeError(
+                f"Quelle unvollständig: laut Dateikopf {expected:.2f} s, lesbar nur "
+                f"{written:.2f} s. Die Datei wurde nicht verändert."
+            )
 
 
 def normalize_file(

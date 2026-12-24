@@ -3,7 +3,7 @@ import struct
 
 import pytest
 
-from audionormalizer.mp4_length import audio_seconds
+from audionormalizer.mp4_length import audio_seconds, read_tracks
 
 RATE = 1000
 
@@ -38,7 +38,8 @@ def seconds(tmp_path):
     def _seconds(*tracks, before=b"", after=b"", ftyp=box(b"ftyp", b"M4A \0\0\0\0")):
         path = tmp_path / "a.m4a"
         path.write_bytes(ftyp + before + box(b"moov", header(b"mvhd", 100, 0), *tracks) + after)
-        return audio_seconds(str(path))
+        found = audio_seconds(str(path))
+        return found[0] if len(found) == 1 else found
     return _seconds
 
 
@@ -62,10 +63,21 @@ def test_edit_list_hides_encoder_delay_and_cut_parts(seconds, version):
     assert edited((250, -1)) == 10.0 and edited() == 10.0
 
 
-def test_only_audio_tracks_count_and_the_shortest_wins(seconds):
+def test_every_audio_track_counts_but_no_video(seconds):
     video, long, short = track([(60, 1000)], b"vide"), track([(9, 1000)]), track([(4, 1000)])
-    assert seconds(video, long, short) == seconds(short, long, video) == 4.0
-    assert seconds(video) is None
+    assert seconds(video, long, short) == [9.0, 4.0]
+    assert seconds(short, long, video) == [4.0, 9.0]
+    assert seconds(video) == []
+    assert seconds(long, track([])) == []  # eine Spur ohne Angabe: nichts behaupten
+
+
+def test_fragmented_files_do_not_claim_a_length(seconds, tmp_path):
+    """Mit ``mvex`` nennt das Verzeichnis höchstens den ersten Teil der Blöcke."""
+    sound, video = track([(2, 1000)]), track([(9, 1000)], b"vide")
+    assert seconds(sound, box(b"mvex")) == []
+    assert read_tracks(str(tmp_path / "a.m4a")) == ([], False)
+    assert seconds(sound, video, box(b"mvex")) == []
+    assert read_tracks(str(tmp_path / "a.m4a")) == ([], True)
 
 
 def test_unusual_box_sizes(seconds):
@@ -80,15 +92,15 @@ def test_directory_may_reach_to_the_end_of_the_file(tmp_path):
     path = tmp_path / "a.m4a"
     path.write_bytes(box(b"ftyp", b"M4A ") + struct.pack(">I4s", 0, b"moov")
                      + header(b"mvhd", 100, 0) + track([(2, 1000)]))
-    assert audio_seconds(str(path)) == 2.0
+    assert audio_seconds(str(path)) == [2.0]
 
 
 def test_unusable_files_have_no_length(seconds, tmp_path):
-    assert seconds(track([])) is None                                  # fragmentiert
-    assert seconds(track([(2, 1000)]), ftyp=b"") is None               # kein MP4
-    assert seconds(box(b"trak")) is None                               # Tabellen fehlen
-    assert seconds(track([(2, 1000)]), before=struct.pack(">I4s", 3, b"free")) is None
-    assert audio_seconds(str(tmp_path / "fehlt.m4a")) is None
+    assert seconds(track([])) == []                                  # fragmentiert
+    assert seconds(track([(2, 1000)]), ftyp=b"") == []               # kein MP4
+    assert seconds(box(b"trak")) == []                               # Tabellen fehlen
+    assert seconds(track([(2, 1000)]), before=struct.pack(">I4s", 3, b"free")) == []
+    assert audio_seconds(str(tmp_path / "fehlt.m4a")) == []
 
 
 def test_every_cut_and_every_broken_byte_is_survived(seconds, tmp_path):
@@ -98,5 +110,4 @@ def test_every_cut_and_every_broken_byte_is_survived(seconds, tmp_path):
     for i in range(len(raw)):
         for broken in (raw[:i], raw[:i] + b"\xff" + raw[i + 1:], raw[:i] + b"\0" + raw[i + 1:]):
             path.write_bytes(broken)
-            result = audio_seconds(str(path))
-            assert result is None or result > 0
+            assert all(result > 0 for result in audio_seconds(str(path)))
