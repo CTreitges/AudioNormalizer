@@ -21,12 +21,17 @@ import shutil
 import threading
 import uuid
 from dataclasses import dataclass
-from typing import Dict, Iterator, Optional, Tuple
+from typing import Iterator, Optional, Tuple
 
-MANIFEST_NAME = ".audionormalizer-backups.json"
+# Je Zeile ein Eintrag: Prüfsumme eines Ergebnisses (``result``), Name
+# (``backup``) und Prüfsumme (``original``) der Sicherung seines Originals.
+# Es wird nur angehängt: Die ganze Liste je Datei neu zu schreiben, dauert mit
+# jeder Datei länger, und am Ende des Laufs zu schreiben, verlöre bei einem
+# Abbruch alle Einträge.
+MANIFEST_NAME = ".audionormalizer-backups.jsonl"
 
-# Die Dateien eines Laufs werden parallel verarbeitet; Änderungen an der Liste
-# dürfen sich dabei nicht überholen.
+# Die Dateien eines Laufs werden parallel verarbeitet; ihre Einträge dürfen sich
+# nicht vermischen.
 _manifest_lock = threading.Lock()
 
 
@@ -58,23 +63,29 @@ def _candidates(backup_path: str) -> Iterator[str]:
         number += 1
 
 
-def _load_manifest(directory: str) -> Dict[str, Dict[str, str]]:
-    """Prüfsumme eines Ergebnisses -> Name (``backup``) und Prüfsumme
-    (``original``) der Sicherung seines Originals.
+def _find_entry(directory: str, digest: str) -> Optional[Tuple[str, str]]:
+    """Name und Prüfsumme der Sicherung zum Ergebnis ``digest``.
 
-    Eine fehlende oder unlesbare Liste zählt als leer. Dann wird höchstens
-    einmal zu viel gesichert.
+    Eine fehlende Liste oder unlesbare Zeile zählt als "kein Eintrag". Dann wird
+    höchstens einmal zu viel gesichert.
     """
+    found = None
     try:
-        with open(os.path.join(directory, MANIFEST_NAME), encoding="utf-8") as fh:
-            results = json.load(fh)["results"]
-        entries = {str(result): {"backup": str(entry["backup"]), "original": str(entry["original"])}
-                   for result, entry in results.items()}
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
-        return {}
-    # Nur Dateien aus diesem Ordner, keine Pfade nach außen.
-    return {result: entry for result, entry in entries.items()
-            if entry["backup"] == os.path.basename(entry["backup"]) not in ("", ".", "..")}
+        with open(os.path.join(directory, MANIFEST_NAME), encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if digest not in line:      # spart das Zerlegen fast aller Zeilen
+                    continue
+                try:
+                    entry = json.loads(line)
+                    result, name, original = entry["result"], str(entry["backup"]), str(entry["original"])
+                except (ValueError, KeyError, TypeError, RecursionError):
+                    continue
+                # Nur Dateien aus diesem Ordner, keine Pfade nach außen.
+                if result == digest and name == os.path.basename(name) not in ("", ".", ".."):
+                    found = name, original
+    except OSError:
+        pass
+    return found
 
 
 def _temp_path(directory: str) -> str:
@@ -110,15 +121,15 @@ def _holds(path: str, digest: str, source: str) -> bool:
 
 def _secured_earlier(source: str, directory: str, digest: str) -> Optional[Secured]:
     """Sicherung des Originals, falls ``source`` ein früheres Ergebnis ist."""
-    # Auch beim Lesen sperren: Windows ersetzt keine Datei, die gerade offen ist.
     with _manifest_lock:
-        entry = _load_manifest(directory).get(digest)
+        entry = _find_entry(directory, digest)
     if entry is None:
         return None
-    path = os.path.join(directory, entry["backup"])
-    if not _holds(path, entry["original"], source):
+    name, original = entry
+    path = os.path.join(directory, name)
+    if not _holds(path, original, source):
         return None
-    return Secured(path, original_digest=entry["original"], source_digest=digest)
+    return Secured(path, original_digest=original, source_digest=digest)
 
 
 def _claim(name: str) -> bool:
@@ -202,20 +213,18 @@ def remember_result(result_path: str, secured: Secured) -> None:
     dieses Ergebnis die Quelle und wird nicht als neues Original gesichert.
     """
     directory, name = os.path.split(os.path.abspath(secured.path))
-    entry = {"backup": name, "original": secured.original_digest}
-    digest = file_digest(result_path)
-    tmp = _temp_path(directory)
+    entry = {"result": file_digest(result_path), "backup": name, "original": secured.original_digest}
+    # Der Umbruch steht vorn: So beginnt der Eintrag auch dann eine eigene Zeile,
+    # wenn der vorige nur halb geschrieben wurde. json.dumps liefert nur ASCII;
+    # Dateinamen müssen kein gültiges Unicode sein.
+    line = ("\n" + json.dumps(entry)).encode("ascii")
     with _manifest_lock:
-        results = _load_manifest(directory)
-        results[digest] = entry
         try:
-            with open(tmp, "w", encoding="utf-8") as fh:
-                # Nur ASCII: Dateinamen müssen kein gültiges Unicode sein.
-                json.dump({"version": 1, "results": results}, fh, indent=1)
-            os.replace(tmp, os.path.join(directory, MANIFEST_NAME))
+            with open(os.path.join(directory, MANIFEST_NAME), "ab") as fh:
+                fh.write(line)
+                fh.flush()
+                os.fsync(fh.fileno())
         except OSError:
-            # Etwa weil ein zweites Programm die Liste gerade schreibt. Das
-            # Original ist gesichert; der nächste Lauf sichert einmal zu viel.
+            # Etwa weil die Liste gesperrt ist. Das Original ist gesichert; der
+            # nächste Lauf sichert einmal zu viel.
             pass
-        finally:
-            _remove_quietly(tmp)

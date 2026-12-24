@@ -2,9 +2,12 @@
 
 FFmpeg ist ersetzt: Das "Ergebnis" ist die Quelle mit angehängtem Marker.
 """
+import hashlib
 import json
 import os
 import shutil
+import subprocess
+import sys
 
 import pytest
 
@@ -304,18 +307,22 @@ def test_list_cannot_point_outside_the_backup_folder(tmp_path, name):
     song = _write(tmp_path / "A" / "song.wav", b"ORIGINAL+gain")
     entry = {"backup": str(outside) if name == "ABSOLUT" else name, "original": backups.file_digest(str(outside))}
     _write(bak / backups.MANIFEST_NAME,
-           json.dumps({"version": 1, "results": {backups.file_digest(str(song)): entry}}).encode())
+           json.dumps({"result": backups.file_digest(str(song)), **entry}).encode())
     _overwrite(song.parent, bak)
     assert _secured(bak) == [b"ORIGINAL+gain"]
     assert os.listdir(outside.parent) == ["song.wav"]
 
 
-@pytest.mark.parametrize("content", [b"[" * 200_000, b'{"results": {"a": 1}}', b'{"results": []}', b"\xff\xfe"],
-                         ids=["nested", "entry", "list", "binary"])
-def test_broken_list_does_not_stop_the_run(tmp_path, content):
+# DIGEST steht für die gesuchte Prüfsumme: Nur solche Zeilen werden ausgewertet.
+@pytest.mark.parametrize("line", [b"[" * 200_000 + b'"DIGEST"', b'{"result": "DIGEST"}', b'["DIGEST"]', b'"DIGEST"',
+                                  b'{"result": "DIGEST", "backup": 1, "original": 1}', b'\xff\xfe DIGEST',
+                                  b'{"result": "DIGEST", "backup": "song.w'],
+                         ids=["nested", "entry", "list", "text", "types", "binary", "torn"])
+def test_broken_list_does_not_stop_the_run(tmp_path, line):
     bak = tmp_path / "bak"
     song = _write(tmp_path / "A" / "song.wav", b"ORIGINAL")
-    _write(bak / backups.MANIFEST_NAME, content)
+    digests = [hashlib.sha256(b"ORIGINAL" + gain).hexdigest().encode() for gain in (b"", b"+gain")]
+    _write(bak / backups.MANIFEST_NAME, b"\n".join(line.replace(b"DIGEST", d) for d in digests))
     for _ in range(2):
         assert _overwrite(song.parent, bak).error_count == 0
     assert _secured(bak) == [b"ORIGINAL"]
@@ -340,3 +347,93 @@ def test_parallel_second_run_finds_every_entry(tmp_path):
     for _ in range(3):
         _overwrite(tmp_path / "A", bak, workers=8)
     assert _secured(bak) == sorted(originals)
+
+
+def test_entries_are_appended_and_never_rewritten(tmp_path):
+    """Die ganze Liste je Datei neu zu schreiben, wurde mit jeder Datei langsamer."""
+    bak = tmp_path / "bak"
+    before = b""
+    for i in range(3):
+        song = _write(tmp_path / str(i) / f"{i}.wav", f"ORIGINAL {i}".encode())
+        _overwrite(song.parent, bak)
+        after = (bak / backups.MANIFEST_NAME).read_bytes()
+        assert after.startswith(before) and len(after) > len(before)
+        before = after
+
+
+_ABORTED_RUN = """
+import os, sys
+from audionormalizer import batch, engine
+from audionormalizer.models import AudioInfo, Mode, NormalizeParams
+
+folder, bak, moment = sys.argv[1:]
+
+def convert(cmd, cancel):
+    with open(cmd[cmd.index("-i") + 1], "rb") as src, open(cmd[-1], "wb") as dst:
+        dst.write(src.read() + b"+gain")
+    return ""
+
+engine.probe = lambda *a, **k: AudioInfo()
+engine._measure.measure_sample_peak = lambda *a, **k: -6.0
+engine._run_ffmpeg = convert
+real_replace = os.replace
+
+def replace_and_die(src, dst):
+    last = os.path.dirname(dst) == folder and os.path.basename(dst) == "2.wav"
+    if last and moment == "before":
+        os._exit(7)
+    real_replace(src, dst)
+    if last:
+        os._exit(7)
+
+os.replace = replace_and_die
+files = batch.collect_selection([folder]).files
+batch.run_batch(files, {f: f for f in files}, NormalizeParams(mode=Mode.PEAK, max_workers=1),
+                engine.FFmpegTools(ffmpeg="ffmpeg"), backup_mapping=batch.build_output_mapping(files, bak))
+"""
+
+
+@pytest.mark.parametrize("moment", ["before", "after"])
+def test_aborted_program_leaves_an_entry_for_every_replaced_file(tmp_path, moment):
+    """Endet das Programm mitten im Lauf, gilt kein Ergebnis später als Original."""
+    bak = tmp_path / "bak"
+    originals = [f"ORIGINAL {i}".encode() for i in range(5)]
+    songs = [_write(tmp_path / "A" / f"{i}.wav", content) for i, content in enumerate(originals)]
+    run = subprocess.run([sys.executable, "-c", _ABORTED_RUN, str(tmp_path / "A"), str(bak), moment],
+                         cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))), timeout=60)
+    assert run.returncode == 7
+    replaced = 3 if moment == "after" else 2
+    assert [s.read_bytes() for s in songs] == [o + b"+gain" * (i < replaced) for i, o in enumerate(originals)]
+
+    assert _overwrite(tmp_path / "A", bak).success_count == 5
+    assert _secured(bak) == sorted(originals)
+
+
+def test_half_written_entry_does_not_hide_the_others(tmp_path):
+    """Bricht das Schreiben mitten im letzten Eintrag ab, fehlt nur dieser."""
+    names = ("eins.wav", "zwei.wav", "drei.wav")
+    paths = [str(_write(tmp_path / name, name.encode())) for name in names]
+    secured = [backups.Secured(p, original_digest=backups.file_digest(p), source_digest="") for p in paths]
+    results = [str(_write(tmp_path / f"{name}.out", name.encode() + b"+gain")) for name in names]
+    manifest = tmp_path / backups.MANIFEST_NAME
+
+    def found(i):
+        return backups._secured_earlier(results[i], str(tmp_path), backups.file_digest(results[i])) is not None
+
+    backups.remember_result(results[0], secured[0])
+    first = manifest.read_bytes()
+    backups.remember_result(results[1], secured[1])
+    both = manifest.read_bytes()
+    assert found(0) and found(1)
+    for cut in range(len(first), len(both)):
+        manifest.write_bytes(both[:cut])
+        backups.remember_result(results[2], secured[2])
+        assert (found(0), found(2)) == (True, True), cut
+
+
+def test_entry_belongs_to_its_result_only(tmp_path):
+    """Dieselbe Prüfsumme kann in einem anderen Eintrag Teil des Dateinamens sein."""
+    lines = [{"result": "abc", "backup": "a.wav", "original": "1"},
+             {"result": "def", "backup": "abc.wav", "original": "2"}]
+    (tmp_path / backups.MANIFEST_NAME).write_text("\n".join(map(json.dumps, lines)), encoding="ascii")
+    assert backups._find_entry(str(tmp_path), "abc") == ("a.wav", "1")
