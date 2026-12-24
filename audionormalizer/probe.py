@@ -199,13 +199,17 @@ _WAV_UNCOMPRESSED_FORMATS = (0x0001, 0x0003, 0xFFFE)
 def _pcm_byte_rate(fmt: bytes) -> int:
     """Bytes je Sekunde aus dem fmt-Chunk, 0 bei komprimiertem Inhalt.
 
-    Das eigene Feld für die Byterate ist in manchen Dateien falsch. Die
-    Bittiefe reicht nicht: 20 bit belegen drei ganze Bytes.
+    Das eigene Feld für die Byterate ist in manchen Dateien falsch, die
+    Blockgröße selten auch. Der größere Wert ergibt die kürzere Dauer, im
+    Zweifel gilt die Datei also als vollständig.
     """
     if len(fmt) < 16:
         return 0
-    tag, _channels, rate, _byte_rate, block_align, _bits = struct.unpack("<HHIIHH", fmt[:16])
-    return rate * block_align if tag in _WAV_UNCOMPRESSED_FORMATS else 0
+    tag, channels, rate, _byte_rate, block_align, bits = struct.unpack("<HHIIHH", fmt[:16])
+    if tag not in _WAV_UNCOMPRESSED_FORMATS:
+        return 0
+    # 20 bit belegen drei ganze Bytes.
+    return rate * max(block_align, channels * ((bits + 7) // 8))
 
 
 def _wav_header_duration(file_path: str) -> Optional[float]:

@@ -109,11 +109,12 @@ def test_duration_in_a_tag_is_ignored():
     assert parse_ffmpeg_stream_info(log).duration == 5.0
 
 
+@pytest.mark.parametrize("wrong_align", [None, 1])
 @pytest.mark.parametrize("bits, sample_bytes", [(8, 1), (12, 2), (18, 3), (20, 3), (24, 3), (32, 4)])
-def test_every_bit_depth_uses_whole_bytes(tmp_path, bits, sample_bytes):
+def test_every_bit_depth_uses_whole_bytes(tmp_path, bits, sample_bytes, wrong_align):
     rate, seconds = 8000, 5
     size = rate * seconds * sample_bytes
-    fmt = struct.pack("<HHIIHH", 1, 1, rate, rate * sample_bytes, sample_bytes, bits)
+    fmt = struct.pack("<HHIIHH", 1, 1, rate, rate * sample_bytes, wrong_align or sample_bytes, bits)
     path = tmp_path / "a.wav"
     path.write_bytes(b"RIFF" + struct.pack("<I", 36 + size) + b"WAVEfmt " + struct.pack("<I", 16) + fmt
                      + b"data" + struct.pack("<I", size))

@@ -265,6 +265,28 @@ def test_source_saved_by_another_program_meanwhile_is_kept(tmp_path, monkeypatch
     assert os.listdir(song.parent) == ["song.wav"]
 
 
+@pytest.mark.parametrize("busy_with", ["backup", "source"])
+def test_source_saved_during_the_last_check_is_kept(tmp_path, monkeypatch, busy_with):
+    """Beim Lesen großer Dateien bleibt anderen Programmen Zeit zum Speichern."""
+    bak = tmp_path / "bak"
+    song = _write(tmp_path / "A" / "song.wav", b"ORIGINAL")
+    real_digest = backups.file_digest
+    checking = []
+
+    def slow_digest(path):
+        digest = real_digest(path)
+        if checking and os.path.samefile(path, bak / "song.wav" if busy_with == "backup" else song):
+            song.write_bytes(b"NEU GESPEICHERT")
+        return digest
+
+    monkeypatch.setattr(backups, "file_digest", slow_digest)
+    real_check = backups.ensure_unchanged
+    monkeypatch.setattr(backups, "ensure_unchanged", lambda *args: (checking.append(1), real_check(*args)))
+    result = _overwrite(song.parent, bak)
+    assert result.error_count == 1
+    assert song.read_bytes() == b"NEU GESPEICHERT"
+
+
 @pytest.mark.parametrize("damage", [lambda p: p.write_bytes(b"ORIG"), lambda p: p.unlink()], ids=["short", "gone"])
 def test_backup_damaged_meanwhile_keeps_the_original(tmp_path, monkeypatch, damage):
     bak = tmp_path / "bak"

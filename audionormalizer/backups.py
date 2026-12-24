@@ -21,7 +21,7 @@ import shutil
 import threading
 import uuid
 from dataclasses import dataclass
-from typing import Dict, Iterator, Optional
+from typing import Dict, Iterator, Optional, Tuple
 
 MANIFEST_NAME = ".audionormalizer-backups.json"
 
@@ -174,6 +174,11 @@ def secure_original(source: str, backup_path: str) -> Secured:
     raise AssertionError("unerreichbar")  # _candidates endet nie
 
 
+def _file_state(path: str) -> Tuple[int, int, int]:
+    info = os.stat(path)
+    return info.st_ino, info.st_size, info.st_mtime_ns
+
+
 def ensure_unchanged(source: str, secured: Secured) -> None:
     """Letzte Prüfung, bevor das Ergebnis die Quelle ersetzt.
 
@@ -181,10 +186,13 @@ def ensure_unchanged(source: str, secured: Secured) -> None:
     können andere Programme die Quelle neu speichern oder die Sicherung ändern.
     """
     name = os.path.basename(source)
-    if file_digest(source) != secured.source_digest:
-        raise OSError(f"{name} wurde während der Verarbeitung geändert und bleibt, wie es ist.")
     if file_digest(secured.path) != secured.original_digest:
         raise OSError(f"Die Sicherung von {name} ist beschädigt. Die Datei wurde nicht verändert.")
+    # Die Quelle zuletzt: Schon das Lesen einer großen Sicherung dauert. Der
+    # Vergleich der Dateidaten erfasst Änderungen während des Lesens der Quelle.
+    before = _file_state(source)
+    if file_digest(source) != secured.source_digest or _file_state(source) != before:
+        raise OSError(f"{name} wurde während der Verarbeitung geändert und bleibt, wie es ist.")
 
 
 def remember_result(result_path: str, secured: Secured) -> None:
