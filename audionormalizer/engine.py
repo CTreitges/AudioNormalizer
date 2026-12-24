@@ -19,7 +19,9 @@ import uuid
 from typing import List, Optional
 
 from .ffmpeg_locator import FFmpegTools
-from .models import AudioInfo, FileResult, Measurement, Mode, NormalizeParams
+from .models import (
+    LOSSLESS_EXTS, AudioInfo, FileResult, Measurement, Mode, NormalizeParams,
+)
 from .probe import expected_duration, probe
 from .procutil import CancelledError, run_cancellable
 from . import backups
@@ -245,9 +247,15 @@ def build_temp_path(output_path: str) -> str:
     return os.path.join(out_dir, f".{base}.{uuid.uuid4().hex[:8]}{TEMP_MARKER}{ext}")
 
 
-# Fehlt am Ende mehr als das, war die Quelle abgeschnitten. Kleinere
-# Abweichungen entstehen durch Encoder-Auffüllung und Rundung.
-_MAX_MISSING_SECONDS = 1.0
+# Fehlt am Ende mehr als erlaubt, war die Quelle abgeschnitten.
+#
+# FFmpeg nennt Zeiten auf 0,01 s genau, und mancher WAV-Kopf zählt ein paar Bytes
+# zu viel: dafür die feste Reserve. MP3, AAC, Vorbis und Opus arbeiten mit ganzen
+# Blöcken und Encoder-Vorlauf, den FFmpeg je nach Datei abzieht oder nicht. Üblich
+# sind bei AAC 2112 Samples Vorlauf, dazu kommt höchstens ein angebrochener Block
+# (HE-AAC 2048, MP3 1152). 4096 Samples decken das knapp, bei 44,1 kHz 0,09 s.
+_MISSING_SECONDS = 0.05
+_MISSING_SAMPLES_LOSSY = 4096
 
 _RE_TIME = re.compile(r"\btime=(?:(\d+):(\d+):(\d+(?:\.\d+)?)|N/A)")
 
@@ -261,19 +269,28 @@ def _written_seconds(ffmpeg_log: str) -> Optional[float]:
     return int(h) * 3600 + int(m) * 60 + float(s)
 
 
-def _check_complete(file_path: str, info: AudioInfo, tools: FFmpegTools, ffmpeg_log: str) -> None:
-    """Wirft, wenn FFmpeg deutlich weniger lesen konnte, als die Quelle angibt.
+def _allowed_missing(file_path: str, info: AudioInfo) -> float:
+    """Sekunden, die auch bei einer heilen Quelle fehlen dürfen."""
+    if file_path.lower().endswith(LOSSLESS_EXTS):
+        return _MISSING_SECONDS
+    return _MISSING_SECONDS + _MISSING_SAMPLES_LOSSY / (info.sample_rate or 44100)
+
+
+def _check_complete(file_path: str, info: AudioInfo, tools: FFmpegTools,
+                    ffmpeg_log: str, result_path: str) -> None:
+    """Wirft, wenn das Ergebnis kürzer ist, als die Quelle angibt.
 
     FFmpeg selbst meldet abgeschnittene Dateien meist als Erfolg (Exit 0).
     """
     written = _written_seconds(ffmpeg_log)
-    if written is None:
-        return
-    expected = expected_duration(file_path, info, tools, written + _MAX_MISSING_SECONDS)
-    if expected is not None and expected - written > _MAX_MISSING_SECONDS:
+    if written is None:  # "time=N/A": dann sagt es die geschriebene Datei
+        written = probe(result_path, tools).duration
+    allowed = _allowed_missing(file_path, info)
+    expected = expected_duration(file_path, info, tools, written + allowed)
+    if expected is not None and expected - written > allowed:
         raise RuntimeError(
-            f"Quelle unvollständig: laut Dateikopf {expected:.1f} s, lesbar nur "
-            f"{written:.1f} s. Die Datei wurde nicht verändert."
+            f"Quelle unvollständig: laut Dateikopf {expected:.2f} s, lesbar nur "
+            f"{written:.2f} s. Die Datei wurde nicht verändert."
         )
 
 
@@ -338,7 +355,7 @@ def normalize_file(
         if cancel is not None and cancel.is_set():
             raise CancelledError()
         log = _run_ffmpeg(cmd, cancel)
-        _check_complete(file_path, info, tools, log)
+        _check_complete(file_path, info, tools, log, tmp_path)
         if secured:
             backups.remember_result(tmp_path, secured)
             backups.ensure_unchanged(file_path, secured)

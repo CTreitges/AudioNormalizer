@@ -6,7 +6,7 @@ import subprocess
 
 import pytest
 
-from audionormalizer import engine
+from audionormalizer import engine, probe
 from audionormalizer.models import AudioInfo, Mode, NormalizeParams
 from audionormalizer.probe import expected_duration, parse_ffmpeg_stream_info
 
@@ -57,8 +57,38 @@ def test_overwrite_mode_keeps_a_truncated_original(run, tmp_path, monkeypatch):
 def test_complete_sources_pass(run, tmp_path):
     src = tmp_path / "a.flac"
     src.write_bytes(b"x")
-    assert run(src, AudioInfo(duration=3600.4), "01:00:00.02").success
+    assert run(src, AudioInfo(duration=3600.04), "01:00:00.02").success
     assert run(_wav(tmp_path / "a.wav", 5), AudioInfo(duration=5.0), "00:00:05.00").success
+
+
+@pytest.mark.parametrize("ext, rate, missing, ok", [
+    ("flac", 44100, 0.04, True), ("flac", 44100, 0.07, False), ("flac", 8000, 0.07, False),
+    ("mp3", 44100, 0.13, True), ("mp3", 44100, 0.16, False),
+    ("m4a", 8000, 0.55, True), ("m4a", 8000, 0.58, False),
+    ("mp3", 0, 0.13, True), ("mp3", 0, 0.16, False)])
+def test_tolerance_is_a_few_codec_blocks(run, tmp_path, ext, rate, missing, ok):
+    src = tmp_path / f"a.{ext}"
+    src.write_bytes(b"x")
+    info = AudioInfo(duration=5.0 + missing, sample_rate=rate)
+    if ok:
+        assert run(src, info, "00:00:05.00").success
+    else:
+        with pytest.raises(RuntimeError, match="unvollständig"):
+            run(src, info, "00:00:05.00")
+
+
+def test_unknown_progress_falls_back_to_the_written_file(tmp_path, monkeypatch):
+    """``time=N/A``: Dann entscheidet die Länge der geschriebenen Datei."""
+    src = tmp_path / "a.flac"
+    result = str(tmp_path / "out.flac")
+    lengths = {result: AudioInfo(duration=2.0)}
+    monkeypatch.setattr(engine, "probe", lambda path, tools: lengths[path])
+    monkeypatch.setattr("audionormalizer.probe.run",
+                        lambda cmd: subprocess.CompletedProcess(cmd, 1, "", ""))
+    args = engine.FFmpegTools(ffmpeg="ffmpeg"), "time=N/A", result
+    engine._check_complete(str(src), AudioInfo(duration=2.0), *args)
+    with pytest.raises(RuntimeError, match="lesbar nur 2.00 s"):
+        engine._check_complete(str(src), AudioInfo(duration=60.0), *args)
 
 
 def test_estimated_or_unknown_durations_are_not_compared(run, tmp_path):
@@ -103,6 +133,27 @@ def test_longer_video_is_not_mistaken_for_missing_audio(run, tmp_path):
             run(src, AudioInfo(duration=60.0), "00:00:40.00", log)
 
 
+def test_a_tag_cannot_shorten_the_duration():
+    log = ("Input #0, flac, from 'a.flac':\n  Metadata:\n    Duration: 00:00:01.00, start: x\n"
+           "    x\n  Duration: 00:00:02.00, start: x\n  Duration: 00:00:05.00, start: 0.000000\n")
+    assert parse_ffmpeg_stream_info(log).duration == 5.0
+    longer = log.replace("    Duration: 00:00:01.00", "    Duration: 09:00:00.00")
+    assert parse_ffmpeg_stream_info(longer).duration == 5.0
+
+
+@pytest.mark.parametrize("ext, line", [
+    ("mp3", "    x\n[mp3 @ 0] Estimating duration from bitrate, this may be inaccurate"),
+    ("mp3", "    Stream #0:9(und): Video: h264, yuv420p"),
+    ("flac", "    Stream #0:9(und): Video: h264, yuv420p"),
+])
+def test_a_tag_cannot_switch_the_check_off(run, tmp_path, ext, line):
+    src = tmp_path / f"a.{ext}"
+    src.write_bytes(b"x")
+    log = f"Input #0, {ext}, from 'a':\n  Metadata:\n{line}\n  Stream #0:0: Audio: {ext}"
+    with pytest.raises(RuntimeError, match="unvollständig"):
+        run(src, AudioInfo(duration=60.0), "00:00:40.00", log)
+
+
 def test_duration_in_a_tag_is_ignored():
     log = ("Input #0, mp3, from 'a.mp3':\n  Metadata:\n    comment         : Duration: 1:02:33\n"
            "                    : Duration: 2:00:00\n  Duration: 00:00:05.00, start: 0.000000, bitrate: 128 kb/s\n")
@@ -122,6 +173,24 @@ def test_every_bit_depth_uses_whole_bytes(tmp_path, bits, sample_bytes, wrong_al
     assert expected_duration(str(path), AudioInfo(), tools, 0.0) == seconds
 
 
+@pytest.mark.parametrize("tag", [6, 7])
+def test_wav_with_a_law_or_mu_law_has_a_known_length(tmp_path, tag):
+    fmt = struct.pack("<HHIIHHH", tag, 1, 8000, 8000, 1, 8, 0)
+    path = tmp_path / "a.wav"
+    path.write_bytes(b"RIFF\0\0\0\0WAVEfmt " + struct.pack("<I", 18) + fmt
+                     + b"data" + struct.pack("<I", 24000))
+    assert probe.expected_duration(str(path), AudioInfo(), None, 0.0) == 3.0
+
+
+@pytest.mark.parametrize("size, expected", [(6 * 2 ** 30, 6 * 2 ** 30 / 16000), (0, None)])
+def test_rf64_uses_the_long_size(tmp_path, size, expected):
+    fmt = struct.pack("<HHIIHH", 1, 1, 8000, 16000, 2, 16)
+    path = tmp_path / "a.wav"
+    path.write_bytes(b"RF64\xff\xff\xff\xffWAVEds64" + struct.pack("<IQQQI", 28, size + 72, size, 0, 0)
+                     + b"fmt " + struct.pack("<I", 16) + fmt + b"data\xff\xff\xff\xff")
+    assert probe.expected_duration(str(path), AudioInfo(), None, 0.0) == expected
+
+
 # --------------------------- mit echtem FFmpeg --------------------------- #
 def _real_tools():
     ffmpeg = shutil.which("ffmpeg")
@@ -131,22 +200,88 @@ def _real_tools():
     return engine.FFmpegTools(ffmpeg=ffmpeg, ffprobe=shutil.which("ffprobe"))
 
 
-@pytest.mark.parametrize("ext", ["wav", "flac", "mp3"])
-@pytest.mark.parametrize("use_ffprobe", [True, False])
-def test_real_ffmpeg_detects_a_truncated_file(tmp_path, ext, use_ffprobe):
-    tools = _real_tools()
-    if not use_ffprobe:
-        tools = engine.FFmpegTools(ffmpeg=tools.ffmpeg)
-    full = tmp_path / f"full.{ext}"
-    subprocess.run([tools.ffmpeg, "-v", "error", "-nostdin", "-f", "lavfi", "-i",
-                    "anoisesrc=d=8:a=0.3:r=44100", str(full)], check=True)
-    params = NormalizeParams(mode=Mode.PEAK)
-    out = tmp_path / f"out.{ext}"
-    assert engine.normalize_file(str(full), str(out), params, tools).success
+@pytest.fixture(params=["ffprobe", "nur ffmpeg"])
+def tools(request):
+    found = _real_tools()
+    if request.param == "ffprobe" and not found.has_ffprobe:
+        pytest.skip("ffprobe fehlt")
+    return found if request.param == "ffprobe" else engine.FFmpegTools(ffmpeg=found.ffmpeg)
 
-    half = tmp_path / f"half.{ext}"
-    half.write_bytes(full.read_bytes()[: full.stat().st_size // 2])
-    before = half.read_bytes()
+
+PEAK = NormalizeParams(mode=Mode.PEAK)
+# Verzeichnis vorn, sonst wäre eine abgeschnittene M4A gar nicht erst lesbar.
+M4A = ["-movflags", "+faststart+use_metadata_tags"]
+
+
+def _noise(tools, path, seconds, *options, rate=44100):
+    options = M4A + list(options) if path.suffix == ".m4a" else options
+    subprocess.run([tools.ffmpeg, "-v", "error", "-nostdin", "-f", "lavfi", "-i",
+                    f"anoisesrc=d={seconds}:a=0.3:r={rate}", *options, str(path)], check=True)
+    return path
+
+
+def _assert_rejected(tools, full, part):
+    """Schneidet ``full`` ab; das Überschreiben muss scheitern und nichts ändern."""
+    cut = full.with_name("cut" + full.suffix)
+    cut.write_bytes(full.read_bytes()[: int(full.stat().st_size * part)])
+    before = cut.read_bytes()
     with pytest.raises(RuntimeError, match="unvollständig"):
-        engine.normalize_file(str(half), str(half), params, tools)
-    assert half.read_bytes() == before
+        engine.normalize_file(str(cut), str(cut), PEAK, tools)
+    assert cut.read_bytes() == before
+    assert sorted(os.listdir(full.parent)) == sorted([cut.name, full.name])
+
+
+@pytest.mark.parametrize("ext", ["wav", "flac", "mp3", "m4a"])
+@pytest.mark.parametrize("seconds, part", [(8, 0.5), (8, 0.93), (0.8, 0.5)])
+def test_real_ffmpeg_detects_a_truncated_file(tmp_path, tools, ext, seconds, part):
+    _assert_rejected(tools, _noise(tools, tmp_path / f"full.{ext}", seconds), part)
+
+
+FAKE_TAGS = {
+    "kurze Dauer": "Duration: 00:00:00.10, start=x",
+    "kurze Dauer, eigene Zeile": "x\n  Duration: 00:00:00.10, start=x",
+    "Video": "Stream #0:9(und)=Video: h264, yuv420p",
+    "Schätzwert": "x\n[mov @ 0] Estimating duration from bitrate=x",
+}
+
+
+@pytest.mark.parametrize("ext", ["m4a", "flac", "mp3"])
+@pytest.mark.parametrize("fake", FAKE_TAGS)
+def test_fake_tags_do_not_hide_a_truncated_file(tmp_path, tools, ext, fake):
+    full = _noise(tools, tmp_path / f"full.{ext}", 4, "-metadata", FAKE_TAGS[fake])
+    _assert_rejected(tools, full, 0.5)
+
+
+def test_fake_long_duration_does_not_fail_a_healthy_m4a(tmp_path, tools):
+    src = _noise(tools, tmp_path / "a.m4a", 2, "-metadata", "x\n  Duration: 09:00:00.00, start=x",
+                 "-metadata", "title=Duration: 09:00:00")
+    assert engine.normalize_file(str(src), str(tmp_path / "out.m4a"), PEAK, tools).success
+
+
+@pytest.mark.parametrize("ext", ["wav", "flac", "mp3", "m4a", "aac", "ogg", "opus"])
+def test_healthy_files_pass_even_when_very_short(tmp_path, tools, ext):
+    for seconds, rate in ((0.03, 44100), (0.3, 8000), (0.7, 48000), (3, 44100)):
+        src = _noise(tools, tmp_path / f"{seconds}.{ext}", seconds, rate=rate)
+        assert engine.normalize_file(str(src), str(tmp_path / f"out.{ext}"), PEAK, tools).success
+
+
+@pytest.mark.parametrize("ext, options", [
+    ("m4a", ["-use_editlist", "0"]),   # Encoder-Vorlauf bleibt hörbar
+    ("m4a", ["-c:a", "alac"]),
+    ("mp3", ["-write_xing", "0"]),     # keine Angabe zur Länge
+    ("mp3", ["-q:a", "3"]),
+    ("wav", ["-c:a", "pcm_mulaw"]),
+    ("wav", ["-rf64", "always"]),
+])
+def test_healthy_variants_pass(tmp_path, tools, ext, options):
+    src = _noise(tools, tmp_path / f"a.{ext}", 2, *options, rate=8000)
+    assert engine.normalize_file(str(src), str(tmp_path / f"out.{ext}"), PEAK, tools).success
+
+
+@pytest.mark.parametrize("lengths", [(2, 5), (5, 2)])
+def test_two_audio_tracks_of_different_length_pass(tmp_path, tools, lengths):
+    src = tmp_path / "a.m4a"
+    inputs = [arg for d in lengths for arg in ("-f", "lavfi", "-i", f"anoisesrc=d={d}:a=0.3")]
+    subprocess.run([tools.ffmpeg, "-v", "error", "-nostdin", *inputs, "-map", "0", "-map", "1",
+                    *M4A, str(src)], check=True)
+    assert engine.normalize_file(str(src), str(tmp_path / "out.m4a"), PEAK, tools).success

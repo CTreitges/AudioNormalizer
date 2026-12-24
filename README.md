@@ -152,7 +152,7 @@ Die gesamte Logik ist UI-frei und damit test- und scriptbar. Tests: `python -m p
 - **Bittiefe & Sample-Rate** verlustfreier Formate werden übernommen (24-bit-FLAC bleibt 24-bit). Bei Reduktion auf 16 bit wird Dither (triangular) angewandt.
 - **Opus** wird immer auf 48 kHz resampled (libopus-Vorgabe).
 - **Rekordbox-Modus** (Standard für WAV/FLAC): max. 24-bit/96 kHz, Standard-RIFF-WAV, WAV ohne Quell-Metadaten. Auf der Linux/macOS-Build wird die gebündelte FFmpeg-Binary bei Bedarf ausführbar gemacht.
-- **Abgeschnittene Quellen** werden als Fehler gemeldet und nicht angefasst, sofern die Datei ihre volle Länge angibt (unkomprimiertes WAV bis 2 GB, FLAC, MP3 mit Xing-Kopf, M4A). OGG, Opus, AAC, RF64 und MP3 ohne Kopf werden nicht geprüft.
+- **Abgeschnittene Quellen** werden als Fehler gemeldet und nicht angefasst, sofern die Datei ihre volle Länge angibt (unkomprimiertes WAV bis 2 GB, RF64, FLAC, MP3 mit Xing-Kopf, M4A). Fehlen dürfen höchstens 0,05 s, bei MP3 und M4A mit 44,1 kHz 0,14 s. OGG, Opus, AAC und MP3 ohne Kopf werden nicht geprüft.
 - Das Feld „Titelnummer" (Track) wird als Indikator überschrieben (0 = Peak, 1 = Loudness).
 
 ---
@@ -164,7 +164,7 @@ Die gesamte Logik ist UI-frei und damit test- und scriptbar. Tests: `python -m p
 **Behoben**
 - **Gleichnamige Tracks verschiedener Alben im selben Backup-Ordner:** Das zweite Original wurde ohne Sicherung überschrieben. Es wird jetzt zusätzlich gesichert.
 - **Abgebrochene Sicherungen galten als vollständig.** Kopien bekommen ihren Namen erst, wenn der Inhalt geprüft ist.
-- **Abgeschnittene Quelldateien** wurden als Erfolg gemeldet und ersetzten im Überschreiben-Modus das Original.
+- **Abgeschnittene Quelldateien** wurden als Erfolg gemeldet und ersetzten im Überschreiben-Modus das Original. Das fällt jetzt auch auf, wenn weniger als eine Sekunde fehlt oder Tags der Datei eine falsche Länge vortäuschen.
 - **Meldungsfenster im Windows-Dunkelmodus** zeigten dunkelgraue Schrift auf dunklem Grund. Sie sind jetzt immer hell wie das Hauptfenster.
 - **Vorhandene Dateien im Zielordner** wurden ohne Hinweis ersetzt. GUI und CLI melden das jetzt vor dem Lauf; ersetzt werden sie weiterhin.
 - **Große Sammlungen:** Die Prüfung auf Dateien im Ziel- oder Backup-Ordner fragt das Dateisystem nur noch einmal je Datei, und die Liste der Sicherungen wird ergänzt statt für jede Datei neu geschrieben.
