@@ -300,11 +300,12 @@ def _check_complete(file_path: str, info: AudioInfo, tools: FFmpegTools,
         pairs = list(zip(declared, results))
     else:
         written = _written_seconds(ffmpeg_log)
-        if written is None or len(declared) > 1:
+        expected = expected_duration(file_path, info, tools, (written or 0.0) + allowed)
+        if expected is not None and (written is None or len(declared) > 1):
             # "time=N/A", oder mehrere Spuren: Da melden ältere Versionen nur, wie
             # weit die kürzeste reicht. Dann entscheidet die geschriebene Datei.
             written = written_duration(result_path, tools)
-        pairs = [(expected_duration(file_path, info, tools, written + allowed), written)]
+        pairs = [(expected, written)]
     for expected, written in pairs:
         if expected is not None and expected - written > allowed:
             raise RuntimeError(

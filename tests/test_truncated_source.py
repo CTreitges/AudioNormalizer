@@ -97,6 +97,11 @@ def test_unknown_progress_falls_back_to_the_written_file(check):
             check(60.0, [], "time=N/A", log)
 
 
+def test_nothing_is_measured_when_the_source_names_no_length(check, monkeypatch):
+    monkeypatch.setattr(engine, "written_duration", lambda *a: pytest.fail("unnötiger Aufruf"))
+    check(None, [], "", "")
+
+
 def test_several_tracks_are_judged_by_the_written_file(check):
     """Ältere FFmpeg-Versionen melden nur, wie weit die kürzeste Spur reicht."""
     check(7.0, [2.0, 7.0], "time=00:00:02.00", "  Duration: 00:00:07.00, start: 0")
