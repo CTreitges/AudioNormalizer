@@ -249,14 +249,16 @@ def _wav_header_duration(file_path: str) -> Optional[float]:
     return None
 
 
-# Kopf eines MP3-Blocks, dann "Xing"/"Info" mit gesetztem Bit für die Blockzahl
-# oder "VBRI".
-_RE_MP3_LENGTH = re.compile(
-    rb"\xff[\xe2-\xff].{11,38}?(?:(?:Xing|Info).{3}[\x01\x03\x05\x07\x09\x0b\x0d\x0f]|VBRI)", re.DOTALL)
+# Abtastraten von MPEG 1; MPEG 2 hat die halben, MPEG 2.5 ein Viertel davon.
+_MP3_RATES = (44100, 48000, 32000)
 
 
-def _mp3_names_its_length(file_path: str) -> bool:
-    """Ob der erste Block die Zahl aller Blöcke nennt. Sonst schätzt FFmpeg die Dauer."""
+def _mp3_header_duration(file_path: str) -> Optional[float]:
+    """Länge laut Xing-, Info- oder VBRI-Kopf im ersten Block, sonst ``None``.
+
+    FFmpeg verwirft diese Angabe und schätzt, wenn hinter dem Ton noch viel folgt
+    (großes APE-Tag, zweite MP3). Der Kopf selbst bleibt richtig.
+    """
     try:
         with open(file_path, "rb") as fh:
             start = 0
@@ -266,9 +268,25 @@ def _mp3_names_its_length(file_path: str) -> bool:
                 start += 10 + size + (10 if tag[5] & 0x10 else 0)
                 fh.seek(start)
             fh.seek(start)
-            return bool(_RE_MP3_LENGTH.search(fh.read(64 * 1024)))
+            block = fh.read(4096).lstrip(b"\0")
     except OSError:
-        return False
+        return None
+    # Elf gesetzte Bits, dann zwei für die Version (1 = ungültig) und zwei für Layer III.
+    if len(block) < 60 or block[0] != 0xFF or block[1] & 0xE6 != 0xE2:
+        return None
+    version, rate_index, mono = block[1] >> 3 & 3, block[2] >> 2 & 3, block[3] >> 6 == 3
+    if version == 1 or rate_index == 3:
+        return None
+    mpeg1 = version == 3
+    rate = _MP3_RATES[rate_index] // {3: 1, 2: 2, 0: 4}[version]
+    xing = 4 + ((17 if mono else 32) if mpeg1 else (9 if mono else 17))
+    if block[xing:xing + 4] in (b"Xing", b"Info") and block[xing + 7] & 1:
+        count = int.from_bytes(block[xing + 8:xing + 12], "big")
+    elif block[36:40] == b"VBRI":
+        count = int.from_bytes(block[50:54], "big")
+    else:
+        return None
+    return count * (1152 if mpeg1 else 576) / rate or None
 
 
 def expected_duration(file_path: str, info: AudioInfo, tools: FFmpegTools,
@@ -283,16 +301,16 @@ def expected_duration(file_path: str, info: AudioInfo, tools: FFmpegTools,
         return _wav_header_duration(file_path)
     movie = mp4_length.read_tracks(file_path) if ext in _MP4_EXTS else None
     if movie and movie[0]:
-        # Ältere FFmpeg-Versionen melden bei mehreren Spuren nur, wie weit alle
-        # gekommen sind. Beim Überschreiben prüft die Engine jede Spur einzeln.
-        return min(movie[0])
+        return max(movie[0])
+    if ext == ".mp3" and (seconds := _mp3_header_duration(file_path)):
+        return seconds
     if info.duration <= plausible:
         return info.duration or None
     # Wo die Datei selbst Auskunft gibt, zählt nicht der Text von FFmpeg: Darin
     # stehen auch Tags, und die können jede Zeile nachahmen.
     if movie:
         return None if movie[1] else info.duration  # die Länge gilt womöglich dem Bild
-    if ext == ".flac" or ext == ".mp3" and _mp3_names_its_length(file_path):
+    if ext == ".flac":
         return info.duration
     log = run([tools.ffmpeg, "-hide_banner", "-nostdin", "-i", file_path]).stderr or ""
     return None if _RE_VIDEO.search(log) or _RE_ESTIMATED.search(log) else info.duration

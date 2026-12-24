@@ -291,12 +291,20 @@ def _check_complete(file_path: str, info: AudioInfo, tools: FFmpegTools,
     allowed = _allowed_missing(file_path, info)
     declared = mp4_length.audio_seconds(file_path)
     results = mp4_length.audio_seconds(result_path)
-    if declared and len(declared) == len(results):
-        pairs = list(zip(declared, results))  # M4A nach M4A: jede Tonspur für sich
+    if declared and results:  # M4A nach M4A: jede Tonspur für sich
+        if len(results) < len(declared):
+            raise RuntimeError(
+                f"Quelle unvollständig: laut Dateikopf {len(declared)} Tonspuren, lesbar nur "
+                f"{len(results)}. Die Datei wurde nicht verändert."
+            )
+        pairs = list(zip(declared, results))
     else:
         written = _written_seconds(ffmpeg_log)
-        if written is None:  # "time=N/A": dann sagt es die geschriebene Datei
-            written = probe(result_path, tools).duration
+        if written is None or len(declared) > 1:
+            # "time=N/A", oder mehrere Spuren: Da melden ältere Versionen nur die
+            # kürzeste. Die Länge der ganzen Datei nennt FFmpeg, ffprobe nur die
+            # der ersten Spur.
+            written = probe(result_path, FFmpegTools(ffmpeg=tools.ffmpeg)).duration
         pairs = [(expected_duration(file_path, info, tools, written + allowed), written)]
     for expected, written in pairs:
         if expected is not None and expected - written > allowed:

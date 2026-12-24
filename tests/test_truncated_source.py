@@ -142,13 +142,17 @@ def test_a_tag_cannot_shorten_the_duration():
     assert parse_ffmpeg_stream_info(longer).duration == 5.0
 
 
-ID3 = b"ID3\4\0\0\0\0\1\0" + bytes(128)  # 128 Bytes Inhalt
-MP3_HEAD = b"\xff\xfb\x90\x00" + bytes(32)
+ID3 = b"ID3\4\0\0\0\0\1\0" + bytes([0xFF]) * 128  # 128 Bytes Inhalt
+MINUTE = struct.pack(">I", 2297)  # Blöcke zu 1152 Samples bei 44,1 kHz
+
+
+def _mp3(second=0xFB, third=0x90, fourth=0, gap=32, mark=b"Xing\0\0\0\x0f" + MINUTE):
+    return bytes([0xFF, second, third, fourth]) + bytes(gap) + mark + bytes(100)
 
 
 @pytest.mark.parametrize("ext, head", [
-    ("flac", b"fLaC"), ("mp3", MP3_HEAD + b"Xing\0\0\0\x0f"), ("mp3", MP3_HEAD + b"VBRI"),
-    ("mp3", ID3 + ID3 + MP3_HEAD + b"Info\0\0\0\1")])
+    ("flac", b"fLaC"), ("mp3", _mp3()), ("mp3", _mp3(mark=b"VBRI" + bytes(10) + MINUTE)),
+    ("mp3", ID3 + ID3 + bytes(20) + _mp3(mark=b"Info\0\0\0\1" + MINUTE))])
 @pytest.mark.parametrize("line", [
     "[mp3 @ 0] Estimating duration from bitrate, this may be inaccurate",
     "    Stream #0:9(und): Video: h264, yuv420p"])
@@ -161,12 +165,20 @@ def test_text_from_ffmpeg_cannot_switch_the_check_off(run, tmp_path, ext, head, 
         run(src, AudioInfo(duration=60.0), "00:00:40.00", log)
 
 
-def test_mp3_head_without_a_block_count_is_an_estimate(run, tmp_path):
-    src = tmp_path / "a.mp3"
-    warning = "[mp3 @ 0] Estimating duration from bitrate, this may be inaccurate"
-    for head in (MP3_HEAD + b"Xing\0\0\0\x0e", MP3_HEAD, ID3, b"ID3"):
-        src.write_bytes(head)
-        assert run(src, AudioInfo(duration=60.0), "00:00:40.00", warning).success
+@pytest.mark.parametrize("data, seconds", [
+    (_mp3(), 2297 * 1152 / 44100),
+    (_mp3(fourth=0xC0, gap=17), 2297 * 1152 / 44100),                 # mono
+    (_mp3(0xF3, 0x94, gap=17), 2297 * 576 / 24000),                   # MPEG 2
+    (_mp3(0xE3, 0x98, 0xC0, gap=9), 2297 * 576 / 8000),               # MPEG 2.5
+    (_mp3(mark=b"Xing\0\0\0\x0e" + MINUTE), None),                    # Zahl fehlt
+    (_mp3(mark=b"Xing\0\0\0\x0f" + bytes(4)), None),                  # Zahl ist 0
+    (_mp3(mark=b""), None), (_mp3(0xEB), None), (_mp3(0xFD), None), (_mp3(third=0x9C), None),
+    (_mp3(mark=b"") + _mp3(), None),                                  # erst im zweiten Block
+    (ID3, None), (b"ID3", None), (b"", None), (_mp3()[:50], None)])
+def test_mp3_header_names_the_length(tmp_path, data, seconds):
+    path = tmp_path / "a.mp3"
+    path.write_bytes(data)
+    assert probe._mp3_header_duration(str(path)) == seconds
 
 
 def test_audio_in_a_title_is_not_the_stream():
@@ -310,6 +322,49 @@ def test_two_audio_tracks_are_checked_one_by_one(tmp_path, tools, lengths):
     assert engine.normalize_file(str(src), str(tmp_path / "out.m4a"), PEAK, tools).success
     # Hier endet nur die lange Spur zu früh, die kurze ist noch ganz da.
     _assert_rejected(tools, src, 0.8)
+
+
+def test_a_lost_audio_track_is_an_error(tmp_path, tools):
+    """Die zweite Spur beginnt erst hinter dem Schnitt und fehlt danach ganz."""
+    (tmp_path / "src").mkdir()
+    src = tmp_path / "src" / "a.m4a"
+    subprocess.run([tools.ffmpeg, "-v", "error", "-nostdin", "-f", "lavfi", "-i", "anoisesrc=d=8:a=0.3",
+                    "-itsoffset", "6", "-f", "lavfi", "-i", "anoisesrc=d=1:a=0.3",
+                    "-map", "0", "-map", "1", *M4A, str(src)], check=True)
+    assert engine.normalize_file(str(src), str(tmp_path / "out.m4a"), PEAK, tools).success
+    _assert_rejected(tools, src, 0.5)
+
+
+@pytest.mark.parametrize("results, message", [([20.0], "2 Tonspuren, lesbar nur 1"), ([20.0, 0.5], "2.00 s")])
+def test_each_track_must_be_in_the_result(monkeypatch, results, message):
+    """Auch wenn die längste Spur vollständig ist."""
+    lengths = {"src.m4a": [20.0, 2.0], "out.m4a": results}
+    monkeypatch.setattr(engine.mp4_length, "audio_seconds", lengths.get)
+    with pytest.raises(RuntimeError, match=message):
+        engine._check_complete("src.m4a", AudioInfo(), None, "time=00:00:20.00", "out.m4a")
+
+
+@pytest.mark.parametrize("lengths", [(2, 7), (7, 2)])
+def test_two_audio_tracks_converted_to_ogg(tmp_path, tools, lengths):
+    src, cut, out = (tmp_path / name for name in ("a.m4a", "cut.m4a", "out.ogg"))
+    inputs = [arg for d in lengths for arg in ("-f", "lavfi", "-i", f"anoisesrc=d={d}:a=0.3")]
+    subprocess.run([tools.ffmpeg, "-v", "error", "-nostdin", *inputs, "-map", "0", "-map", "1",
+                    *M4A, str(src)], check=True)
+    assert engine.normalize_file(str(src), str(out), PEAK, tools).success
+    cut.write_bytes(src.read_bytes()[: int(src.stat().st_size * 0.8)])
+    with pytest.raises(RuntimeError, match="unvollständig"):
+        engine.normalize_file(str(cut), str(out), PEAK, tools)
+
+
+@pytest.mark.parametrize("behind", ["APE-Tag", "zweite MP3"])
+def test_data_behind_the_audio_does_not_fail_an_mp3(tmp_path, tools, behind):
+    """FFmpeg schätzt dann die Dauer aus der Dateigröße und liegt weit daneben."""
+    first = _noise(tools, tmp_path / "1.mp3", 6, "-b:a", "64k").read_bytes()
+    second = _noise(tools, tmp_path / "2.mp3", 6, "-b:a", "256k").read_bytes()
+    ape = b"APETAGEX" + struct.pack("<IIII", 2000, 60000, 1, 0x80000000) + bytes(8)
+    src = tmp_path / "a.mp3"
+    src.write_bytes(first + (second if behind == "zweite MP3" else bytes(60000 - 32) + ape))
+    assert engine.normalize_file(str(src), str(tmp_path / "out.mp3"), PEAK, tools).success
 
 
 def test_encoder_delay_named_only_in_a_tag_passes(tmp_path, tools):

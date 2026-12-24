@@ -92,9 +92,6 @@ def read_tracks(file_path: str) -> Optional[Tuple[List[float], bool]]:
     try:
         with open(file_path, "rb") as fh:
             end = fh.seek(0, os.SEEK_END)
-            fh.seek(4)
-            if fh.read(4) != b"ftyp":
-                return None
             moov = _children(fh, (b"", 0, end))[b"moov"]
             parts = _children(fh, moov)
             tracks = [_children(fh, box) for box in islice(_boxes(fh, moov[1], moov[2]), _MAX_BOXES)

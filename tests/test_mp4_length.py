@@ -3,7 +3,9 @@ import struct
 
 import pytest
 
+from audionormalizer.models import AudioInfo
 from audionormalizer.mp4_length import audio_seconds, read_tracks
+from audionormalizer.probe import expected_duration
 
 RATE = 1000
 
@@ -80,6 +82,12 @@ def test_fragmented_files_do_not_claim_a_length(seconds, tmp_path):
     assert read_tracks(str(tmp_path / "a.m4a")) == ([], True)
 
 
+@pytest.mark.parametrize("handler, expected", [(b"soun", 60.0), (b"vide", None)])
+def test_fragmented_length_counts_only_without_a_video(seconds, tmp_path, handler, expected):
+    seconds(track([(2, 1000)]), track([(9, 1000)], handler), box(b"mvex"))
+    assert expected_duration(str(tmp_path / "a.m4a"), AudioInfo(duration=60.0), None, 40.0) == expected
+
+
 def test_unusual_box_sizes(seconds):
     sound = track([(2, 1000)])
     large = struct.pack(">I4sQ", 1, b"mdat", 16 + 5) + b"moov!"
@@ -97,10 +105,17 @@ def test_directory_may_reach_to_the_end_of_the_file(tmp_path):
 
 def test_unusable_files_have_no_length(seconds, tmp_path):
     assert seconds(track([])) == []                                  # fragmentiert
-    assert seconds(track([(2, 1000)]), ftyp=b"") == []               # kein MP4
     assert seconds(box(b"trak")) == []                               # Tabellen fehlen
     assert seconds(track([(2, 1000)]), before=struct.pack(">I4s", 3, b"free")) == []
     assert audio_seconds(str(tmp_path / "fehlt.m4a")) == []
+    other = tmp_path / "b.m4a"
+    for content in (b"", b"\xff\xf1\x50\x80" * 50, b"RIFF\x10\0\0\0WAVEfmt ", b"\0" * 64):  # kein MP4
+        other.write_bytes(content)
+        assert read_tracks(str(other)) is None
+
+
+def test_old_files_without_a_type_box_are_read(seconds):
+    assert seconds(track([(2, 1000)]), ftyp=b"") == 2.0
 
 
 def test_every_cut_and_every_broken_byte_is_survived(seconds, tmp_path):
