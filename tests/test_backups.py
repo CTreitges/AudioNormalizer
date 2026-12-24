@@ -360,12 +360,15 @@ def test_entries_are_appended_and_never_rewritten(tmp_path):
     """Die ganze Liste je Datei neu zu schreiben, wurde mit jeder Datei langsamer."""
     bak = tmp_path / "bak"
     before = b""
+    files = set()
     for i in range(3):
         song = _write(tmp_path / str(i) / f"{i}.wav", f"ORIGINAL {i}".encode())
         _overwrite(song.parent, bak)
         after = (bak / backups.MANIFEST_NAME).read_bytes()
         assert after.startswith(before) and len(after) > len(before)
         before = after
+        files.add(os.stat(bak / backups.MANIFEST_NAME).st_ino)
+    assert len(files) == 1      # neu geschrieben wäre es jedes Mal eine andere Datei
 
 
 _ABORTED_RUN = """
@@ -460,6 +463,20 @@ def test_list_that_links_to_another_file_leaves_that_file_alone(tmp_path, link):
         assert _overwrite(song.parent, bak).error_count == 0
     assert only_backup.read_bytes() == b"ORIGINAL"
     assert _secured(bak) == [b"ORIGINAL"]
+
+
+def test_list_that_links_to_nothing_is_replaced(tmp_path):
+    bak = tmp_path / "bak"
+    song = _write(tmp_path / "A" / "song.wav", b"ORIGINAL")
+    bak.mkdir()
+    try:
+        os.symlink(tmp_path / "fehlt", bak / backups.MANIFEST_NAME)
+    except OSError:
+        pytest.skip("Verknüpfung nicht erlaubt")
+    for _ in range(3):
+        _overwrite(song.parent, bak)
+    assert _secured(bak) == [b"ORIGINAL"]
+    assert not (tmp_path / "fehlt").exists()
 
 
 def test_linked_list_keeps_its_entries(tmp_path):
