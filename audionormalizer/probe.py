@@ -26,7 +26,8 @@ _RE_HZ = re.compile(r"(\d+)\s*Hz")
 _RE_KBPS = re.compile(r"(\d+)\s*kb/s")
 _RE_BITS = re.compile(r"\((\d+)\s*bit\)")
 _RE_NCHAN = re.compile(r"(\d+)\s*channels?")
-_RE_DURATION = re.compile(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)")
+# Am Zeilenanfang, sonst träfe es auch Tags wie "comment : Duration: 1:02:33".
+_RE_DURATION = re.compile(r"^\s*Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", re.MULTILINE)
 # Sample-Format-Tokens, die FFmpeg in der Stream-Zeile listet.
 _SAMPLE_FMTS = ("u8", "s16", "s32", "s64", "flt", "dbl",
                 "u8p", "s16p", "s32p", "s64p", "fltp", "dblp")
@@ -177,7 +178,10 @@ def probe(file_path: str, tools: FFmpegTools) -> AudioInfo:
 
 # FFmpeg schreibt das, wenn der Datei verlässliche Angaben zur Länge fehlen
 # (z.B. MP3 ohne Xing-Kopf). Bei variabler Bitrate liegt es weit daneben.
-_ESTIMATED = "Estimating duration from bitrate"
+_RE_ESTIMATED = re.compile(r"^\[[^\n]*\] Estimating duration from bitrate", re.MULTILINE)
+
+# Echtes Video, kein Cover. Tags stehen nie hinter "Stream #".
+_RE_VIDEO = re.compile(r"^\s*Stream #[^\n]*?: Video: (?![^\n]*\(attached pic\))", re.MULTILINE)
 
 
 def _is_placeholder_size(size: int) -> bool:
@@ -195,12 +199,13 @@ _WAV_UNCOMPRESSED_FORMATS = (0x0001, 0x0003, 0xFFFE)
 def _pcm_byte_rate(fmt: bytes) -> int:
     """Bytes je Sekunde aus dem fmt-Chunk, 0 bei komprimiertem Inhalt.
 
-    Das eigene Feld für die Byterate ist in manchen Dateien falsch.
+    Das eigene Feld für die Byterate ist in manchen Dateien falsch. Die
+    Bittiefe reicht nicht: 20 bit belegen drei ganze Bytes.
     """
     if len(fmt) < 16:
         return 0
-    tag, channels, rate, _byte_rate, _align, bits = struct.unpack("<HHIIHH", fmt[:16])
-    return rate * channels * bits // 8 if tag in _WAV_UNCOMPRESSED_FORMATS else 0
+    tag, _channels, rate, _byte_rate, block_align, _bits = struct.unpack("<HHIIHH", fmt[:16])
+    return rate * block_align if tag in _WAV_UNCOMPRESSED_FORMATS else 0
 
 
 def _wav_header_duration(file_path: str) -> Optional[float]:
@@ -243,6 +248,5 @@ def expected_duration(file_path: str, info: AudioInfo, tools: FFmpegTools,
     if info.duration <= plausible:
         return info.duration or None
     log = run([tools.ffmpeg, "-hide_banner", "-nostdin", "-i", file_path]).stderr or ""
-    # Mit einem echten Video (kein Cover) gilt die Länge womöglich dem Bild.
-    has_video = any("Video:" in line and "(attached pic)" not in line for line in log.splitlines())
-    return None if has_video or _ESTIMATED in log else info.duration
+    # Mit einem echten Video gilt die Länge womöglich dem Bild.
+    return None if _RE_VIDEO.search(log) or _RE_ESTIMATED.search(log) else info.duration

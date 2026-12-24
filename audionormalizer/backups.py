@@ -20,6 +20,7 @@ import os
 import shutil
 import threading
 import uuid
+from dataclasses import dataclass
 from typing import Dict, Iterator, Optional
 
 MANIFEST_NAME = ".audionormalizer-backups.json"
@@ -27,6 +28,15 @@ MANIFEST_NAME = ".audionormalizer-backups.json"
 # Die Dateien eines Laufs werden parallel verarbeitet; Änderungen an der Liste
 # dürfen sich dabei nicht überholen.
 _manifest_lock = threading.Lock()
+
+
+@dataclass(frozen=True)
+class Secured:
+    """Gesicherte Quelle; die Prüfsummen gelten für den Beginn der Verarbeitung."""
+
+    path: str             # Sicherung des Originals
+    original_digest: str  # deren Inhalt
+    source_digest: str    # Inhalt der Quelle (Original oder früheres Ergebnis)
 
 
 def file_digest(path: str) -> str:
@@ -58,10 +68,13 @@ def _load_manifest(directory: str) -> Dict[str, Dict[str, str]]:
     try:
         with open(os.path.join(directory, MANIFEST_NAME), encoding="utf-8") as fh:
             results = json.load(fh)["results"]
-        return {str(result): {"backup": str(entry["backup"]), "original": str(entry["original"])}
-                for result, entry in results.items()}
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        entries = {str(result): {"backup": str(entry["backup"]), "original": str(entry["original"])}
+                   for result, entry in results.items()}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return {}
+    # Nur Dateien aus diesem Ordner, keine Pfade nach außen.
+    return {result: entry for result, entry in entries.items()
+            if entry["backup"] == os.path.basename(entry["backup"]) not in ("", ".", "..")}
 
 
 def _temp_path(directory: str) -> str:
@@ -95,13 +108,17 @@ def _holds(path: str, digest: str, source: str) -> bool:
     return file_digest(path) == digest
 
 
-def _secured_earlier(source: str, directory: str, digest: str) -> Optional[str]:
+def _secured_earlier(source: str, directory: str, digest: str) -> Optional[Secured]:
     """Sicherung des Originals, falls ``source`` ein früheres Ergebnis ist."""
-    entry = _load_manifest(directory).get(digest)
+    # Auch beim Lesen sperren: Windows ersetzt keine Datei, die gerade offen ist.
+    with _manifest_lock:
+        entry = _load_manifest(directory).get(digest)
     if entry is None:
         return None
     path = os.path.join(directory, entry["backup"])
-    return path if _holds(path, entry["original"], source) else None
+    if not _holds(path, entry["original"], source):
+        return None
+    return Secured(path, original_digest=entry["original"], source_digest=digest)
 
 
 def _claim(name: str) -> bool:
@@ -117,8 +134,8 @@ def _claim(name: str) -> bool:
         return False
 
 
-def secure_original(source: str, backup_path: str) -> str:
-    """Stellt sicher, dass ``source`` gesichert ist; liefert den Pfad der Sicherung.
+def secure_original(source: str, backup_path: str) -> Secured:
+    """Stellt sicher, dass ``source`` gesichert ist.
 
     Kopiert wird in eine Temp-Datei. Den endgültigen Namen bekommt sie erst,
     wenn der Inhalt vollständig und geprüft auf der Platte liegt.
@@ -135,7 +152,7 @@ def secure_original(source: str, backup_path: str) -> str:
     try:
         for candidate in _candidates(backup_path):
             if _holds(candidate, digest, source):
-                return candidate
+                return Secured(candidate, original_digest=digest, source_digest=digest)
             if os.path.lexists(candidate):
                 continue
             if not os.path.exists(tmp):
@@ -151,20 +168,33 @@ def secure_original(source: str, backup_path: str) -> str:
                 except BaseException:
                     _remove_quietly(candidate)
                     raise
-                return candidate
+                return Secured(candidate, original_digest=digest, source_digest=digest)
     finally:
         _remove_quietly(tmp)
     raise AssertionError("unerreichbar")  # _candidates endet nie
 
 
-def remember_result(result_path: str, secured_path: str) -> None:
-    """Merkt sich, dass das Original zu ``result_path`` unter ``secured_path`` liegt.
+def ensure_unchanged(source: str, secured: Secured) -> None:
+    """Letzte Prüfung, bevor das Ergebnis die Quelle ersetzt.
+
+    Zwischen Sicherung und Ersetzen vergeht die ganze Umwandlung. In dieser Zeit
+    können andere Programme die Quelle neu speichern oder die Sicherung ändern.
+    """
+    name = os.path.basename(source)
+    if file_digest(source) != secured.source_digest:
+        raise OSError(f"{name} wurde während der Verarbeitung geändert und bleibt, wie es ist.")
+    if file_digest(secured.path) != secured.original_digest:
+        raise OSError(f"Die Sicherung von {name} ist beschädigt. Die Datei wurde nicht verändert.")
+
+
+def remember_result(result_path: str, secured: Secured) -> None:
+    """Merkt sich, zu welchem gesicherten Original ``result_path`` gehört.
 
     Aufzurufen, bevor das Ergebnis das Original ersetzt. Beim nächsten Lauf ist
     dieses Ergebnis die Quelle und wird nicht als neues Original gesichert.
     """
-    directory, name = os.path.split(os.path.abspath(secured_path))
-    entry = {"backup": name, "original": file_digest(secured_path)}
+    directory, name = os.path.split(os.path.abspath(secured.path))
+    entry = {"backup": name, "original": secured.original_digest}
     digest = file_digest(result_path)
     tmp = _temp_path(directory)
     with _manifest_lock:
@@ -172,7 +202,8 @@ def remember_result(result_path: str, secured_path: str) -> None:
         results[digest] = entry
         try:
             with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump({"version": 1, "results": results}, fh, ensure_ascii=False, indent=1)
+                # Nur ASCII: Dateinamen müssen kein gültiges Unicode sein.
+                json.dump({"version": 1, "results": results}, fh, indent=1)
             os.replace(tmp, os.path.join(directory, MANIFEST_NAME))
         except OSError:
             # Etwa weil ein zweites Programm die Liste gerade schreibt. Das

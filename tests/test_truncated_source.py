@@ -8,6 +8,7 @@ import pytest
 
 from audionormalizer import engine
 from audionormalizer.models import AudioInfo, Mode, NormalizeParams
+from audionormalizer.probe import expected_duration, parse_ffmpeg_stream_info
 
 
 def _wav(path, seconds, declared_seconds=None, rate=8000):
@@ -64,7 +65,7 @@ def test_estimated_or_unknown_durations_are_not_compared(run, tmp_path):
     """MP3 ohne Kopfdaten: FFmpeg schätzt die Dauer aus der Bitrate."""
     src = tmp_path / "a.mp3"
     src.write_bytes(b"x")
-    warning = "Estimating duration from bitrate, this may be inaccurate"
+    warning = "[mp3 @ 0000] Estimating duration from bitrate, this may be inaccurate"
     assert run(src, AudioInfo(duration=60.0), "00:00:40.00", warning).success
     assert run(src, AudioInfo(duration=0.0), "00:00:40.00").success
     assert run(src, AudioInfo(duration=60.0), "N/A").success
@@ -93,11 +94,31 @@ def test_wrong_byte_rate_or_compressed_wav_passes(run, tmp_path):
 def test_longer_video_is_not_mistaken_for_missing_audio(run, tmp_path):
     src = tmp_path / "a.m4a"
     src.write_bytes(b"x")
-    video = "Stream #0:0: Audio: aac\n  Stream #0:1: Video: h264, yuv420p"
-    cover = "Stream #0:0: Audio: aac\n  Stream #0:1: Video: mjpeg, 600x600 (attached pic)"
+    video = "  Stream #0:0(und): Audio: aac\n  Stream #0:1[0x2](und): Video: h264, yuv420p"
+    cover = "  Stream #0:0: Audio: aac\n  Stream #0:1: Video: mjpeg, 600x600 (attached pic)"
+    tags = "    title           : Video: Estimating duration from bitrate\n  Stream #0:0: Audio: aac"
     assert run(src, AudioInfo(duration=60.0), "00:00:40.00", video).success
-    with pytest.raises(RuntimeError, match="unvollständig"):
-        run(src, AudioInfo(duration=60.0), "00:00:40.00", cover)
+    for log in (cover, tags):
+        with pytest.raises(RuntimeError, match="unvollständig"):
+            run(src, AudioInfo(duration=60.0), "00:00:40.00", log)
+
+
+def test_duration_in_a_tag_is_ignored():
+    log = ("Input #0, mp3, from 'a.mp3':\n  Metadata:\n    comment         : Duration: 1:02:33\n"
+           "                    : Duration: 2:00:00\n  Duration: 00:00:05.00, start: 0.000000, bitrate: 128 kb/s\n")
+    assert parse_ffmpeg_stream_info(log).duration == 5.0
+
+
+@pytest.mark.parametrize("bits, sample_bytes", [(8, 1), (12, 2), (18, 3), (20, 3), (24, 3), (32, 4)])
+def test_every_bit_depth_uses_whole_bytes(tmp_path, bits, sample_bytes):
+    rate, seconds = 8000, 5
+    size = rate * seconds * sample_bytes
+    fmt = struct.pack("<HHIIHH", 1, 1, rate, rate * sample_bytes, sample_bytes, bits)
+    path = tmp_path / "a.wav"
+    path.write_bytes(b"RIFF" + struct.pack("<I", 36 + size) + b"WAVEfmt " + struct.pack("<I", 16) + fmt
+                     + b"data" + struct.pack("<I", size))
+    tools = engine.FFmpegTools(ffmpeg="ffmpeg")
+    assert expected_duration(str(path), AudioInfo(), tools, 0.0) == seconds
 
 
 # --------------------------- mit echtem FFmpeg --------------------------- #

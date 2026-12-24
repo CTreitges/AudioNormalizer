@@ -181,10 +181,14 @@ def exclude_under(files: List[str], directory: str) -> List[str]:
     """
     if not directory:
         return list(files)
-    # join statt "+ os.sep": Eine Laufwerkswurzel endet schon auf dem Trenner.
-    target = os.path.join(os.path.normcase(os.path.abspath(directory)), "")
+    def inside(resolve: Callable[[str], str], f: str) -> bool:
+        # join statt "+ os.sep": Eine Laufwerkswurzel endet schon auf dem Trenner.
+        target = os.path.join(os.path.normcase(resolve(directory)), "")
+        return os.path.normcase(resolve(f)).startswith(target)
+
+    # realpath erkennt denselben Ordner auch über Verknüpfungen.
     return [f for f in files
-            if not os.path.normcase(os.path.abspath(f)).startswith(target)]
+            if not inside(os.path.abspath, f) and not inside(os.path.realpath, f)]
 
 
 def infer_source_folder(files: List[str], bases: Optional[Dict[str, str]] = None) -> str:

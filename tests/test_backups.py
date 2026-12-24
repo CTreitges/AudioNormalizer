@@ -2,6 +2,7 @@
 
 FFmpeg ist ersetzt: Das "Ergebnis" ist die Quelle mit angehängtem Marker.
 """
+import json
 import os
 import shutil
 
@@ -125,9 +126,9 @@ def test_backup_keeps_timestamps_and_accepts_read_only_sources(tmp_path):
     song.chmod(0o444)
     try:
         secured = backups.secure_original(str(song), str(tmp_path / "bak" / "song.wav"))
-        assert os.path.getmtime(secured) == 1_000_000_000
+        assert os.path.getmtime(secured.path) == 1_000_000_000
         assert _secured(tmp_path / "bak") == [b"ORIGINAL"]
-        os.chmod(secured, 0o644)
+        os.chmod(secured.path, 0o644)
     finally:
         song.chmod(0o644)
 
@@ -186,9 +187,20 @@ def _link_folder(link, target):
 def test_backup_folder_that_links_to_the_source_changes_nothing(tmp_path):
     song = _write(tmp_path / "A" / "song.wav", b"ORIGINAL")
     _link_folder(tmp_path / "bak", song.parent)
-    result = _overwrite(song.parent, tmp_path / "bak")
-    assert (result.success_count, result.error_count) == (0, 1)
+    with pytest.raises(OSError, match="derselbe Ort"):
+        backups.secure_original(str(song), str(tmp_path / "bak" / "song.wav"))
+    assert _overwrite(song.parent, tmp_path / "bak").success_count == 0
     assert song.read_bytes() == b"ORIGINAL"
+
+
+def test_backups_reached_through_a_link_are_not_processed(tmp_path):
+    music = tmp_path / "Musik"
+    old = _write(music / "bak" / "alt.wav", b"SICHERUNG")
+    _write(music / "song.wav", b"ORIGINAL")
+    _link_folder(tmp_path / "link", music / "bak")
+    result = _overwrite(music, tmp_path / "link")
+    assert result.success_count == 1
+    assert old.read_bytes() == b"SICHERUNG"
 
 
 def test_drive_root_as_backup_folder_excludes_its_files():
@@ -229,3 +241,80 @@ def test_locked_list_does_not_stop_the_run(tmp_path):
     result = _overwrite(song.parent, bak)
     assert result.error_count == 0
     assert _secured(bak) == [b"ORIGINAL"]
+
+
+def _during_conversion(monkeypatch, action):
+    """Führt ``action`` aus, während FFmpeg die Datei umwandelt."""
+    convert = engine._run_ffmpeg
+
+    def convert_and_act(cmd, cancel):
+        log = convert(cmd, cancel)
+        action()
+        return log
+
+    monkeypatch.setattr(engine, "_run_ffmpeg", convert_and_act)
+
+
+def test_source_saved_by_another_program_meanwhile_is_kept(tmp_path, monkeypatch):
+    bak = tmp_path / "bak"
+    song = _write(tmp_path / "A" / "song.wav", b"ORIGINAL")
+    _during_conversion(monkeypatch, lambda: song.write_bytes(b"NEU GESPEICHERT"))
+    result = _overwrite(song.parent, bak)
+    assert result.error_count == 1
+    assert song.read_bytes() == b"NEU GESPEICHERT"
+    assert os.listdir(song.parent) == ["song.wav"]
+
+
+@pytest.mark.parametrize("damage", [lambda p: p.write_bytes(b"ORIG"), lambda p: p.unlink()], ids=["short", "gone"])
+def test_backup_damaged_meanwhile_keeps_the_original(tmp_path, monkeypatch, damage):
+    bak = tmp_path / "bak"
+    song = _write(tmp_path / "A" / "song.wav", b"ORIGINAL")
+    _during_conversion(monkeypatch, lambda: damage(bak / "song.wav"))
+    result = _overwrite(song.parent, bak)
+    assert result.error_count == 1
+    assert song.read_bytes() == b"ORIGINAL"
+
+
+@pytest.mark.parametrize("name", ["../fremd/song.wav", "", "..", "ABSOLUT"])
+def test_list_cannot_point_outside_the_backup_folder(tmp_path, name):
+    bak = tmp_path / "bak"
+    outside = _write(tmp_path / "fremd" / "song.wav", b"ORIGINAL")
+    song = _write(tmp_path / "A" / "song.wav", b"ORIGINAL+gain")
+    entry = {"backup": str(outside) if name == "ABSOLUT" else name, "original": backups.file_digest(str(outside))}
+    _write(bak / backups.MANIFEST_NAME,
+           json.dumps({"version": 1, "results": {backups.file_digest(str(song)): entry}}).encode())
+    _overwrite(song.parent, bak)
+    assert _secured(bak) == [b"ORIGINAL+gain"]
+    assert os.listdir(outside.parent) == ["song.wav"]
+
+
+@pytest.mark.parametrize("content", [b"[" * 200_000, b'{"results": {"a": 1}}', b'{"results": []}', b"\xff\xfe"],
+                         ids=["nested", "entry", "list", "binary"])
+def test_broken_list_does_not_stop_the_run(tmp_path, content):
+    bak = tmp_path / "bak"
+    song = _write(tmp_path / "A" / "song.wav", b"ORIGINAL")
+    _write(bak / backups.MANIFEST_NAME, content)
+    for _ in range(2):
+        assert _overwrite(song.parent, bak).error_count == 0
+    assert _secured(bak) == [b"ORIGINAL"]
+
+
+def test_file_name_without_valid_unicode(tmp_path):
+    song = tmp_path / "A" / "song\udcff.wav"
+    try:
+        _write(song, b"ORIGINAL")
+    except OSError:
+        pytest.skip("Dateisystem lässt den Namen nicht zu")
+    for _ in range(2):
+        assert _overwrite(song.parent, tmp_path / "bak").error_count == 0
+    assert _secured(tmp_path / "bak") == [b"ORIGINAL"]
+
+
+def test_parallel_second_run_finds_every_entry(tmp_path):
+    bak = tmp_path / "bak"
+    originals = [f"ORIGINAL {i}".encode() for i in range(40)]
+    for i, content in enumerate(originals):
+        _write(tmp_path / "A" / f"{i:02}.wav", content)
+    for _ in range(3):
+        _overwrite(tmp_path / "A", bak, workers=8)
+    assert _secured(bak) == sorted(originals)

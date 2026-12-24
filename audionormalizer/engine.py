@@ -341,6 +341,7 @@ def normalize_file(
         _check_complete(file_path, info, tools, log)
         if secured:
             backups.remember_result(tmp_path, secured)
+            backups.ensure_unchanged(file_path, secured)
         os.replace(tmp_path, output_path)
     except BaseException:
         if os.path.exists(tmp_path):
