@@ -7,6 +7,19 @@ from audionormalizer.models import AudioInfo, Measurement, Mode, NormalizeParams
 
 
 # ------------------------------ Backup-Schutz ----------------------------- #
+def _mock_processing(monkeypatch):
+    """Verarbeitung selbst wegmocken - hier zaehlt nur der Backup-Pfad."""
+    def write_result(cmd, cancel):
+        with open(cmd[-1], "wb") as fh:
+            fh.write(b"ERGEBNIS")
+        return ""
+
+    monkeypatch.setattr(engine, "probe", lambda *a, **k: AudioInfo())
+    monkeypatch.setattr(engine._measure, "measure_sample_peak",
+                        lambda *a, **k: -6.0)
+    monkeypatch.setattr(engine, "_run_ffmpeg", write_result)
+
+
 def test_backup_never_overwrites_an_existing_one(tmp_path, monkeypatch):
     """Regression: beim zweiten Lauf ueber dieselben Dateien ist die Quelle
     bereits normalisiert. Ein Ueberschreiben des Backups haette das echte
@@ -18,13 +31,7 @@ def test_backup_never_overwrites_an_existing_one(tmp_path, monkeypatch):
     backup.parent.mkdir()
     backup.write_bytes(b"ORIGINAL")          # Backup aus Lauf 1
 
-    # Verarbeitung selbst wegmocken - hier zaehlt nur der Backup-Pfad.
-    monkeypatch.setattr(engine, "probe", lambda *a, **k: AudioInfo())
-    monkeypatch.setattr(engine._measure, "measure_sample_peak",
-                        lambda *a, **k: -6.0)
-    monkeypatch.setattr(engine, "_run_ffmpeg", lambda cmd, cancel: "")
-    monkeypatch.setattr(engine.os, "replace", lambda a, b: None)
-
+    _mock_processing(monkeypatch)
     engine.normalize_file(str(src), str(src), NormalizeParams(mode=Mode.PEAK),
                           engine.FFmpegTools(ffmpeg="ffmpeg"),
                           backup_path=str(backup))
@@ -36,12 +43,7 @@ def test_backup_is_created_when_missing(tmp_path, monkeypatch):
     src.write_bytes(b"ORIGINAL")
     backup = tmp_path / "bak" / "song.wav"
 
-    monkeypatch.setattr(engine, "probe", lambda *a, **k: AudioInfo())
-    monkeypatch.setattr(engine._measure, "measure_sample_peak",
-                        lambda *a, **k: -6.0)
-    monkeypatch.setattr(engine, "_run_ffmpeg", lambda cmd, cancel: "")
-    monkeypatch.setattr(engine.os, "replace", lambda a, b: None)
-
+    _mock_processing(monkeypatch)
     engine.normalize_file(str(src), str(src), NormalizeParams(mode=Mode.PEAK),
                           engine.FFmpegTools(ffmpeg="ffmpeg"),
                           backup_path=str(backup))

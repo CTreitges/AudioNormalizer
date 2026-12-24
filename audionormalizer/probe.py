@@ -7,6 +7,7 @@ ffprobe vorhanden, wird sein präziseres JSON bevorzugt.
 from __future__ import annotations
 
 import json
+import os
 import re
 from typing import Optional
 
@@ -171,3 +172,56 @@ def probe(file_path: str, tools: FFmpegTools) -> AudioInfo:
         return parse_ffmpeg_stream_info(res.stderr or "")
     except Exception:
         return AudioInfo()
+
+
+# FFmpeg schreibt das, wenn der Datei verlässliche Angaben zur Länge fehlen
+# (z.B. MP3 ohne Xing-Kopf). Bei variabler Bitrate liegt es weit daneben.
+_ESTIMATED = "Estimating duration from bitrate"
+
+
+def _is_placeholder_size(size: int) -> bool:
+    """„Länge unbekannt“ bei WAV aus einer Pipe (FFmpeg: 0xFFFFFFFF, SoX: 0x7FFFF000)."""
+    return size == 0 or 0x7FFFF000 <= size <= 0x7FFFFFFF or size >= 0xFFFFF000
+
+
+def _wav_header_duration(file_path: str) -> Optional[float]:
+    """Länge laut WAV-Kopf – ``None``, wenn er keine brauchbare nennt.
+
+    FFmpeg kürzt die Angabe bei abgeschnittenen Dateien selbst auf das
+    Vorhandene; der Schaden ist nur im Kopf zu sehen.
+    """
+    try:
+        with open(file_path, "rb") as fh:
+            riff = fh.read(12)
+            if riff[:4] != b"RIFF" or riff[8:] != b"WAVE":
+                return None
+            byte_rate = 0
+            while len(chunk := fh.read(8)) == 8:
+                size = int.from_bytes(chunk[4:], "little")
+                if chunk[:4] == b"data":
+                    if _is_placeholder_size(size) or not byte_rate:
+                        return None
+                    return size / byte_rate
+                start = fh.tell()
+                if chunk[:4] == b"fmt ":
+                    byte_rate = int.from_bytes(fh.read(12)[8:12], "little")
+                # Chunks beginnen immer an geraden Positionen.
+                fh.seek(start + size + (size & 1), os.SEEK_SET)
+    except OSError:
+        pass
+    return None
+
+
+def expected_duration(file_path: str, info: AudioInfo, tools: FFmpegTools,
+                      plausible: float) -> Optional[float]:
+    """Länge in Sekunden, die die Quelle selbst angibt; ``None`` = unbekannt.
+
+    Angaben bis ``plausible`` gelten ungeprüft. Nur darüber lohnt der
+    zusätzliche FFmpeg-Aufruf, der bloße Schätzwerte aussortiert.
+    """
+    if file_path.lower().endswith(".wav"):
+        return _wav_header_duration(file_path)
+    if info.duration <= plausible:
+        return info.duration or None
+    res = run([tools.ffmpeg, "-hide_banner", "-nostdin", "-i", file_path])
+    return None if _ESTIMATED in (res.stderr or "") else info.duration

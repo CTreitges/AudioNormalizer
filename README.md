@@ -78,7 +78,7 @@ Das Skript prüft Struktur, Zielpegel je Datei, Temp-Reste und Protokoll-Ablage.
 
 - **Rekordbox-Kompatibilität** (Standard): WAV/FLAC-Ausgaben werden auf max. 24-bit Integer und max. 96 kHz begrenzt, WAV als Standard-RIFF (kein RF64) erzeugt und WAV-Quell-Metadaten entfernt. Per CLI mit `--no-rekordbox` abschaltbar; verlustbehaftete Formate sind davon nicht betroffen.
 - **Originaldateien überschreiben**: In der GUI die Checkbox aktivieren (es wird ein Backup-Ordner abgefragt); per CLI `--overwrite --backup-dir <ordner>`. Die Originale werden – nach Sicherung ins Backup – atomar ersetzt, sodass ihr Dateipfad gleich bleibt und Rekordbox CuePoints/Beatgrids behält.
-- **Bestehende Backups bleiben unangetastet.** Läuft man ein zweites Mal über dieselben Dateien, ist die Quelle bereits normalisiert – ein Überschreiben würde das echte Original durch dessen bearbeitete Fassung ersetzen. Vorhandene Sicherungen werden deshalb behalten und der Fall gemeldet. Dateien, die im Backup-Ordner selbst liegen, werden nicht als Eingabe eingesammelt.
+- **Bestehende Backups bleiben unangetastet.** Läuft man ein zweites Mal über dieselben Dateien, ist die Quelle bereits normalisiert – ein Überschreiben würde das echte Original durch dessen bearbeitete Fassung ersetzen. Vorhandene Sicherungen werden deshalb behalten und der Fall gemeldet. Ob ein Original schon gesichert ist, entscheidet der Inhalt, nicht der Name: Ein gleichnamiger Track aus einem anderen Album kommt als `Name (2)` dazu. Die versteckte Datei `.audionormalizer-backups.json` im Backup-Ordner merkt sich dafür die Ergebnisse früherer Läufe; fehlt sie, wird höchstens einmal zu viel gesichert. Dateien, die im Backup-Ordner selbst liegen, werden nicht als Eingabe eingesammelt.
 
 ---
 
@@ -130,6 +130,7 @@ audionormalizer/
   procutil.py        # Subprozess-Helfer (verstecktes Fenster, robustes Decoding)
   ffmpeg_locator.py  # FFmpeg/FFprobe finden (PATH, gebündelt, übliche Orte)
   probe.py           # Stream-Parameter (ffprobe ODER ffmpeg -i Parsing)
+  backups.py         # Sicherung der Originale im Überschreiben-Modus
   measure.py         # LUFS + True Peak (loudnorm) / Sample Peak (volumedetect)
   engine.py          # reine Gain-Mathematik + atomare, abbrechbare Verarbeitung
   batch.py           # Qt-freie Orchestrierung (Analyse-/Verarbeitungs-Phase)
@@ -151,11 +152,19 @@ Die gesamte Logik ist UI-frei und damit test- und scriptbar. Tests: `python -m p
 - **Bittiefe & Sample-Rate** verlustfreier Formate werden übernommen (24-bit-FLAC bleibt 24-bit). Bei Reduktion auf 16 bit wird Dither (triangular) angewandt.
 - **Opus** wird immer auf 48 kHz resampled (libopus-Vorgabe).
 - **Rekordbox-Modus** (Standard für WAV/FLAC): max. 24-bit/96 kHz, Standard-RIFF-WAV, WAV ohne Quell-Metadaten. Auf der Linux/macOS-Build wird die gebündelte FFmpeg-Binary bei Bedarf ausführbar gemacht.
+- **Abgeschnittene Quellen** werden als Fehler gemeldet und nicht angefasst, sofern die Datei ihre volle Länge angibt (WAV, FLAC, MP3 mit Xing-Kopf, M4A). OGG, Opus, AAC und MP3 ohne Kopf enthalten diese Angabe nicht.
 - Das Feld „Titelnummer" (Track) wird als Indikator überschrieben (0 = Peak, 1 = Loudness).
 
 ---
 
 ## Changelog
+
+### Unveröffentlicht
+
+**Behoben**
+- **Gleichnamige Tracks verschiedener Alben im selben Backup-Ordner:** Das zweite Original wurde ohne Sicherung überschrieben. Es wird jetzt zusätzlich gesichert.
+- **Abgebrochene Sicherungen galten als vollständig.** Kopien bekommen ihren Namen erst, wenn der Inhalt geprüft ist.
+- **Abgeschnittene Quelldateien** wurden als Erfolg gemeldet und ersetzten im Überschreiben-Modus das Original.
 
 ### V6 – Ordner-Verarbeitung
 

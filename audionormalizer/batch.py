@@ -163,11 +163,11 @@ def format_collisions(collisions: Dict[str, List[str]], limit: int = 5) -> str:
 
 
 def existing_backups(backup_mapping: Dict[str, str]) -> List[str]:
-    """Backup-Pfade, die es schon gibt (aus einem früheren Lauf).
+    """Backup-Pfade, die es schon gibt (früherer Lauf oder anderes Album).
 
-    Sie werden bewusst nicht überschrieben – siehe ``engine.normalize_file``.
-    Der Aufrufer soll das aber melden, damit niemand ein Backup des aktuellen
-    Zustands erwartet und dann eines vom letzten Mal vorfindet.
+    Sie werden bewusst nicht überschrieben – siehe ``backups``. Der Aufrufer
+    soll das melden, damit niemand unter diesem Namen ein Backup des aktuellen
+    Zustands erwartet.
     """
     return sorted(dst for dst in backup_mapping.values() if os.path.exists(dst))
 

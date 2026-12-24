@@ -188,7 +188,8 @@ def run(argv: Optional[List[str]] = None) -> int:
         already = _batch.existing_backups(backup_mapping)
         if already:
             print(f"HINWEIS: {len(already)} Backup(s) existieren bereits und bleiben "
-                  f"unverändert (sie sichern das echte Original).")
+                  f"unverändert. Noch nicht gesicherte Originale mit gleichem Namen "
+                  f"kommen zusätzlich als „Name (2)“ dazu.")
     else:
         if not args.output:
             print("FEHLER: -o/--output ist erforderlich (außer mit --overwrite).",
