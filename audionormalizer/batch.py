@@ -172,6 +172,15 @@ def existing_backups(backup_mapping: Dict[str, str]) -> List[str]:
     return sorted(dst for dst in backup_mapping.values() if os.path.exists(dst))
 
 
+def existing_targets(mapping: Dict[str, str]) -> List[str]:
+    """Zielpfade, an denen schon eine Datei liegt; der Lauf ersetzt sie.
+
+    Ziel == Quelle zählt nicht mit, das meldet die CLI eigens.
+    """
+    return sorted(dst for src, dst in mapping.items()
+                  if os.path.isfile(dst) and os.path.abspath(src) != os.path.abspath(dst))
+
+
 def exclude_under(files: List[str], directory: str) -> List[str]:
     """Entfernt Dateien, die im angegebenen Ordner (oder darunter) liegen.
 
@@ -181,14 +190,14 @@ def exclude_under(files: List[str], directory: str) -> List[str]:
     """
     if not directory:
         return list(files)
-    def inside(resolve: Callable[[str], str], f: str) -> bool:
-        # join statt "+ os.sep": Eine Laufwerkswurzel endet schon auf dem Trenner.
-        target = os.path.join(os.path.normcase(resolve(directory)), "")
-        return os.path.normcase(resolve(f)).startswith(target)
-
-    # realpath erkennt denselben Ordner auch über Verknüpfungen.
+    # realpath erkennt denselben Ordner auch über Verknüpfungen. Es fragt das
+    # Dateisystem und ist langsam, deshalb nur einmal je Pfad.
+    # join statt "+ os.sep": Eine Laufwerkswurzel endet schon auf dem Trenner.
+    targets = [(resolve, os.path.join(os.path.normcase(resolve(directory)), ""))
+               for resolve in (os.path.abspath, os.path.realpath)]
     return [f for f in files
-            if not inside(os.path.abspath, f) and not inside(os.path.realpath, f)]
+            if not any(os.path.normcase(resolve(f)).startswith(target)
+                       for resolve, target in targets)]
 
 
 def infer_source_folder(files: List[str], bases: Optional[Dict[str, str]] = None) -> str:

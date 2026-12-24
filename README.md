@@ -78,7 +78,7 @@ Das Skript prüft Struktur, Zielpegel je Datei, Temp-Reste und Protokoll-Ablage.
 
 - **Rekordbox-Kompatibilität** (Standard): WAV/FLAC-Ausgaben werden auf max. 24-bit Integer und max. 96 kHz begrenzt, WAV als Standard-RIFF (kein RF64) erzeugt und WAV-Quell-Metadaten entfernt. Per CLI mit `--no-rekordbox` abschaltbar; verlustbehaftete Formate sind davon nicht betroffen.
 - **Originaldateien überschreiben**: In der GUI die Checkbox aktivieren (es wird ein Backup-Ordner abgefragt); per CLI `--overwrite --backup-dir <ordner>`. Die Originale werden – nach Sicherung ins Backup – atomar ersetzt, sodass ihr Dateipfad gleich bleibt und Rekordbox CuePoints/Beatgrids behält.
-- **Bestehende Backups bleiben unangetastet.** Läuft man ein zweites Mal über dieselben Dateien, ist die Quelle bereits normalisiert – ein Überschreiben würde das echte Original durch dessen bearbeitete Fassung ersetzen. Vorhandene Sicherungen werden deshalb behalten und der Fall gemeldet. Ob ein Original schon gesichert ist, entscheidet der Inhalt, nicht der Name: Ein gleichnamiger Track aus einem anderen Album kommt als `Name (2)` dazu. Die versteckte Datei `.audionormalizer-backups.json` im Backup-Ordner merkt sich dafür die Ergebnisse früherer Läufe; fehlt sie, wird höchstens einmal zu viel gesichert. Dateien, die im Backup-Ordner selbst liegen, werden nicht als Eingabe eingesammelt.
+- **Bestehende Backups bleiben unangetastet.** Läuft man ein zweites Mal über dieselben Dateien, ist die Quelle bereits normalisiert – ein Überschreiben würde das echte Original durch dessen bearbeitete Fassung ersetzen. Vorhandene Sicherungen werden deshalb behalten und der Fall gemeldet. Ob ein Original schon gesichert ist, entscheidet der Inhalt, nicht der Name: Ein gleichnamiger Track aus einem anderen Album kommt als `Name (2)` dazu. Die versteckte Datei `.audionormalizer-backups.jsonl` im Backup-Ordner merkt sich dafür die Ergebnisse früherer Läufe; fehlt sie, wird höchstens einmal zu viel gesichert. Dateien, die im Backup-Ordner selbst liegen, werden nicht als Eingabe eingesammelt.
 
 ---
 
@@ -165,6 +165,9 @@ Die gesamte Logik ist UI-frei und damit test- und scriptbar. Tests: `python -m p
 - **Gleichnamige Tracks verschiedener Alben im selben Backup-Ordner:** Das zweite Original wurde ohne Sicherung überschrieben. Es wird jetzt zusätzlich gesichert.
 - **Abgebrochene Sicherungen galten als vollständig.** Kopien bekommen ihren Namen erst, wenn der Inhalt geprüft ist.
 - **Abgeschnittene Quelldateien** wurden als Erfolg gemeldet und ersetzten im Überschreiben-Modus das Original.
+- **Meldungsfenster im Windows-Dunkelmodus** zeigten dunkelgraue Schrift auf dunklem Grund. Sie sind jetzt immer hell wie das Hauptfenster.
+- **Vorhandene Dateien im Zielordner** wurden ohne Hinweis ersetzt. GUI und CLI melden das jetzt vor dem Lauf; ersetzt werden sie weiterhin.
+- **Große Sammlungen:** Die Prüfung auf Dateien im Ziel- oder Backup-Ordner fragt das Dateisystem nur noch einmal je Datei, und die Liste der Sicherungen wird ergänzt statt für jede Datei neu geschrieben.
 
 ### V6 – Ordner-Verarbeitung
 

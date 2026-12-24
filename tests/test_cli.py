@@ -177,3 +177,56 @@ def test_run_hybrid_needs_two_files(monkeypatch):
     monkeypatch.setattr(cli._batch, "collect_audio_files", lambda paths: ["only.wav"])
     rc = cli.run(["only.wav", "-o", "out", "--mode", "hybrid"])
     assert rc == 1
+
+
+def _run_into(monkeypatch, tmp_path, *names, extra=()):
+    """Startet die CLI über zwei Quelldateien; ``names`` liegen schon im Ziel."""
+    _fake_ffmpeg(monkeypatch)
+    out = tmp_path / "out"
+    for name in ("a.mp3", "b.mp3"):
+        _touch(tmp_path / "src" / "Album" / name)
+    for name in names:
+        _touch(out / "Album" / name)
+    started = {}
+    monkeypatch.setattr(cli._batch, "run_batch", lambda files, mapping, *a, **k: (
+        started.update(mapping), cli._batch.BatchResult())[1])
+    rc = cli.run([str(tmp_path / "src"), "-o", str(out), "--no-log", *extra])
+    assert rc == 0
+    return started
+
+
+def _touch(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"x")
+
+
+def test_run_reports_existing_targets_and_still_replaces_them(monkeypatch, tmp_path, capsys):
+    """Vorhandene Dateien im Zielordner wurden ohne ein Wort ersetzt."""
+    started = _run_into(monkeypatch, tmp_path, "a.mp3", "fremd.mp3")
+    assert "1 Datei(en) gibt es im Ziel schon" in capsys.readouterr().out
+    assert sorted(started.values()) == [str(tmp_path / "out" / "Album" / n) for n in ("a.mp3", "b.mp3")]
+
+
+def test_run_checks_the_final_target_name(monkeypatch, tmp_path, capsys):
+    """Geprüft wird der Name mit Suffix, nicht der Name der Quelle."""
+    _run_into(monkeypatch, tmp_path, "a.mp3", extra=("--suffix", "_norm"))
+    assert "gibt es im Ziel schon" not in capsys.readouterr().out
+    _touch(tmp_path / "out" / "Album" / "a_norm.mp3")
+    _run_into(monkeypatch, tmp_path, extra=("--suffix", "_norm"))
+    assert "1 Datei(en) gibt es im Ziel schon" in capsys.readouterr().out
+
+
+def test_run_without_existing_targets_stays_silent(monkeypatch, tmp_path, capsys):
+    _run_into(monkeypatch, tmp_path)
+    assert "gibt es im Ziel schon" not in capsys.readouterr().out
+
+
+def test_run_reports_a_source_as_target_only_once(monkeypatch, tmp_path, capsys):
+    _fake_ffmpeg(monkeypatch)
+    song = tmp_path / "song.mp3"
+    _touch(song)
+    monkeypatch.setattr(cli._batch, "run_batch", lambda *a, **k: cli._batch.BatchResult())
+    assert cli.run([str(song), "-o", str(song), "--no-log"]) == 0
+    out = capsys.readouterr().out
+    assert "Ziel überschreibt Quelle" in out
+    assert "gibt es im Ziel schon" not in out

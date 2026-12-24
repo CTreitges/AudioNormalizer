@@ -26,8 +26,11 @@ from ..models import (
 from .widgets import CustomDoubleSpinBox, CustomLineEdit, DropZone
 from .worker import NormalizeWorker
 
+# Gilt auch für die Meldungsfenster (Kinder des Hauptfensters). Sie brauchen
+# denselben hellen Grund, sonst steht die feste dunkle Schrift im
+# Windows-Dunkelmodus auf dem dunklen Grund des Systems.
 _STYLESHEET = """
-QMainWindow { background-color: #f5f6f7; }
+QMainWindow, QMessageBox { background-color: #f5f6f7; }
 QWidget { font-family: 'Segoe UI', Arial, sans-serif; font-size: 14px; }
 QPushButton {
     background-color: #0078d4; color: white; border: none;
@@ -536,6 +539,13 @@ class NormalizerApp(QMainWindow):
             mapping = _batch.build_output_mapping(files, target_dir, self.file_bases)
             if not self._check_collisions(mapping, "Zielpfad"):
                 return
+            # Bei einer einzelnen Datei fragt der Speichern-Dialog selbst nach.
+            existing = _batch.existing_targets(mapping)
+            if existing:
+                QMessageBox.information(
+                    self, "Dateien vorhanden",
+                    f"{len(existing)} Datei(en) gibt es im Zielordner schon.\n"
+                    "Sie werden ohne Sicherung durch die neuen Ergebnisse ersetzt.")
 
         self.current_output_mapping = mapping
         self.current_params = params
