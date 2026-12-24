@@ -20,13 +20,13 @@ import os
 import shutil
 import threading
 import uuid
-from typing import Dict, Iterator
+from typing import Dict, Iterator, Optional
 
 MANIFEST_NAME = ".audionormalizer-backups.json"
 
-# Die Dateien eines Laufs werden parallel verarbeitet: Namenswahl und Liste
-# dürfen sich dabei nicht in die Quere kommen.
-_lock = threading.Lock()
+# Die Dateien eines Laufs werden parallel verarbeitet; Änderungen an der Liste
+# dürfen sich dabei nicht überholen.
+_manifest_lock = threading.Lock()
 
 
 def file_digest(path: str) -> str:
@@ -48,8 +48,9 @@ def _candidates(backup_path: str) -> Iterator[str]:
         number += 1
 
 
-def _load_manifest(directory: str) -> Dict[str, str]:
-    """Prüfsumme eines Ergebnisses -> Dateiname der Sicherung seines Originals.
+def _load_manifest(directory: str) -> Dict[str, Dict[str, str]]:
+    """Prüfsumme eines Ergebnisses -> Name (``backup``) und Prüfsumme
+    (``original``) der Sicherung seines Originals.
 
     Eine fehlende oder unlesbare Liste zählt als leer. Dann wird höchstens
     einmal zu viel gesichert.
@@ -57,7 +58,8 @@ def _load_manifest(directory: str) -> Dict[str, str]:
     try:
         with open(os.path.join(directory, MANIFEST_NAME), encoding="utf-8") as fh:
             results = json.load(fh)["results"]
-        return {str(k): str(v) for k, v in results.items()}
+        return {str(result): {"backup": str(entry["backup"]), "original": str(entry["original"])}
+                for result, entry in results.items()}
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return {}
 
@@ -79,6 +81,42 @@ def _flush_to_disk(path: str) -> None:
         os.fsync(fh.fileno())
 
 
+def _holds(path: str, digest: str, source: str) -> bool:
+    """Liegt unter ``path`` eine eigenständige Datei mit diesem Inhalt?
+
+    Zeigt der Pfad auf die Quelle selbst (Backup-Ordner == Quellordner, auch
+    über Verknüpfungen oder Netzlaufwerke), gäbe es gar keine Sicherung.
+    """
+    if not os.path.isfile(path):
+        return False
+    if os.path.samefile(path, source):
+        raise OSError(f"Backup-Ordner und Quelle sind derselbe Ort: {os.path.basename(source)} "
+                      "wurde nicht verändert. Bitte einen anderen Backup-Ordner wählen.")
+    return file_digest(path) == digest
+
+
+def _secured_earlier(source: str, directory: str, digest: str) -> Optional[str]:
+    """Sicherung des Originals, falls ``source`` ein früheres Ergebnis ist."""
+    entry = _load_manifest(directory).get(digest)
+    if entry is None:
+        return None
+    path = os.path.join(directory, entry["backup"])
+    return path if _holds(path, entry["original"], source) else None
+
+
+def _claim(name: str) -> bool:
+    """Belegt einen freien Namen, auch gegenüber anderen laufenden Programmen.
+
+    Bricht das Programm danach ab, bleibt eine leere Datei zurück. Sie schadet
+    nicht, weil nur der Inhalt zählt.
+    """
+    try:
+        with open(name, "xb"):
+            return True
+    except FileExistsError:
+        return False
+
+
 def secure_original(source: str, backup_path: str) -> str:
     """Stellt sicher, dass ``source`` gesichert ist; liefert den Pfad der Sicherung.
 
@@ -89,30 +127,30 @@ def secure_original(source: str, backup_path: str) -> str:
     os.makedirs(directory, exist_ok=True)
     digest = file_digest(source)
 
-    with _lock:
-        known = _load_manifest(directory).get(digest)
-    if known and os.path.isfile(os.path.join(directory, known)):
-        return os.path.join(directory, known)
+    earlier = _secured_earlier(source, directory, digest)
+    if earlier:
+        return earlier
 
     tmp = _temp_path(directory)
     try:
         for candidate in _candidates(backup_path):
-            if not os.path.exists(candidate):
-                if not os.path.exists(tmp):
-                    shutil.copyfile(source, tmp)
-                    _flush_to_disk(tmp)
-                    if file_digest(tmp) != digest:
-                        raise OSError(f"Sicherung von {os.path.basename(source)} ist fehlerhaft")
-                    # Zuletzt: Ein Schreibschutz der Quelle gilt danach auch hier.
-                    shutil.copystat(source, tmp)
-                with _lock:
-                    # Ein paralleler Lauf kann den Namen inzwischen belegt haben.
-                    if not os.path.exists(candidate):
-                        os.rename(tmp, candidate)
-                        return candidate
-            if (os.path.isfile(candidate)
-                    and os.path.getsize(candidate) == os.path.getsize(source)
-                    and file_digest(candidate) == digest):
+            if _holds(candidate, digest, source):
+                return candidate
+            if os.path.lexists(candidate):
+                continue
+            if not os.path.exists(tmp):
+                shutil.copyfile(source, tmp)
+                _flush_to_disk(tmp)
+                if file_digest(tmp) != digest:
+                    raise OSError(f"Sicherung von {os.path.basename(source)} ist fehlerhaft")
+                # Zuletzt: Ein Schreibschutz der Quelle gilt danach auch hier.
+                shutil.copystat(source, tmp)
+            if _claim(candidate):
+                try:
+                    os.replace(tmp, candidate)
+                except BaseException:
+                    _remove_quietly(candidate)
+                    raise
                 return candidate
     finally:
         _remove_quietly(tmp)
@@ -126,14 +164,19 @@ def remember_result(result_path: str, secured_path: str) -> None:
     dieses Ergebnis die Quelle und wird nicht als neues Original gesichert.
     """
     directory, name = os.path.split(os.path.abspath(secured_path))
+    entry = {"backup": name, "original": file_digest(secured_path)}
     digest = file_digest(result_path)
-    with _lock:
+    tmp = _temp_path(directory)
+    with _manifest_lock:
         results = _load_manifest(directory)
-        results[digest] = name
-        tmp = _temp_path(directory)
+        results[digest] = entry
         try:
             with open(tmp, "w", encoding="utf-8") as fh:
                 json.dump({"version": 1, "results": results}, fh, ensure_ascii=False, indent=1)
             os.replace(tmp, os.path.join(directory, MANIFEST_NAME))
+        except OSError:
+            # Etwa weil ein zweites Programm die Liste gerade schreibt. Das
+            # Original ist gesichert; der nächste Lauf sichert einmal zu viel.
+            pass
         finally:
             _remove_quietly(tmp)

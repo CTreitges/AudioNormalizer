@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import struct
 from typing import Optional
 
 from .ffmpeg_locator import FFmpegTools
@@ -180,8 +181,26 @@ _ESTIMATED = "Estimating duration from bitrate"
 
 
 def _is_placeholder_size(size: int) -> bool:
-    """„Länge unbekannt“ bei WAV aus einer Pipe (FFmpeg: 0xFFFFFFFF, SoX: 0x7FFFF000)."""
-    return size == 0 or 0x7FFFF000 <= size <= 0x7FFFFFFF or size >= 0xFFFFF000
+    """„Länge unbekannt“ bei WAV aus einer Pipe.
+
+    Üblich sind 0, 0x7FFFF000 (SoX), 0x80000000 (arecord) und 0xFFFFFFFF (FFmpeg).
+    """
+    return size == 0 or size >= 0x7FFFF000
+
+
+# PCM, Float und WAVE_FORMAT_EXTENSIBLE: Größe und Länge hängen fest zusammen.
+_WAV_UNCOMPRESSED_FORMATS = (0x0001, 0x0003, 0xFFFE)
+
+
+def _pcm_byte_rate(fmt: bytes) -> int:
+    """Bytes je Sekunde aus dem fmt-Chunk, 0 bei komprimiertem Inhalt.
+
+    Das eigene Feld für die Byterate ist in manchen Dateien falsch.
+    """
+    if len(fmt) < 16:
+        return 0
+    tag, channels, rate, _byte_rate, _align, bits = struct.unpack("<HHIIHH", fmt[:16])
+    return rate * channels * bits // 8 if tag in _WAV_UNCOMPRESSED_FORMATS else 0
 
 
 def _wav_header_duration(file_path: str) -> Optional[float]:
@@ -204,7 +223,7 @@ def _wav_header_duration(file_path: str) -> Optional[float]:
                     return size / byte_rate
                 start = fh.tell()
                 if chunk[:4] == b"fmt ":
-                    byte_rate = int.from_bytes(fh.read(12)[8:12], "little")
+                    byte_rate = _pcm_byte_rate(fh.read(16))
                 # Chunks beginnen immer an geraden Positionen.
                 fh.seek(start + size + (size & 1), os.SEEK_SET)
     except OSError:
@@ -223,5 +242,7 @@ def expected_duration(file_path: str, info: AudioInfo, tools: FFmpegTools,
         return _wav_header_duration(file_path)
     if info.duration <= plausible:
         return info.duration or None
-    res = run([tools.ffmpeg, "-hide_banner", "-nostdin", "-i", file_path])
-    return None if _ESTIMATED in (res.stderr or "") else info.duration
+    log = run([tools.ffmpeg, "-hide_banner", "-nostdin", "-i", file_path]).stderr or ""
+    # Mit einem echten Video (kein Cover) gilt die Länge womöglich dem Bild.
+    has_video = any("Video:" in line and "(attached pic)" not in line for line in log.splitlines())
+    return None if has_video or _ESTIMATED in log else info.duration

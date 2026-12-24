@@ -181,7 +181,8 @@ def exclude_under(files: List[str], directory: str) -> List[str]:
     """
     if not directory:
         return list(files)
-    target = os.path.normcase(os.path.abspath(directory)) + os.sep
+    # join statt "+ os.sep": Eine Laufwerkswurzel endet schon auf dem Trenner.
+    target = os.path.join(os.path.normcase(os.path.abspath(directory)), "")
     return [f for f in files
             if not os.path.normcase(os.path.abspath(f)).startswith(target)]
 

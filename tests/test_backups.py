@@ -164,3 +164,68 @@ def test_parallel_run_secures_every_file(tmp_path):
     expected = [f"{a}{i}".encode() for a in "AB" for i in range(12)] + [b"A-zwei", b"B-zwei"]
     assert _secured(bak) == sorted(expected)
     assert not [n for n in os.listdir(bak) if n.endswith(".tmp")]
+
+
+def test_source_folder_as_backup_folder_changes_nothing(tmp_path):
+    song = _write(tmp_path / "A" / "song.wav", b"ORIGINAL")
+    params = NormalizeParams(mode=Mode.PEAK)
+    with pytest.raises(OSError, match="derselbe Ort"):
+        engine.normalize_file(str(song), str(song), params, TOOLS, backup_path=str(song))
+    assert song.read_bytes() == b"ORIGINAL"
+
+
+def _link_folder(link, target):
+    """Zweiter Weg zum selben Ordner (Windows: Junction, braucht keine Rechte)."""
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        os.symlink(target, link, target_is_directory=True)
+
+
+def test_backup_folder_that_links_to_the_source_changes_nothing(tmp_path):
+    song = _write(tmp_path / "A" / "song.wav", b"ORIGINAL")
+    _link_folder(tmp_path / "bak", song.parent)
+    result = _overwrite(song.parent, tmp_path / "bak")
+    assert (result.success_count, result.error_count) == (0, 1)
+    assert song.read_bytes() == b"ORIGINAL"
+
+
+def test_drive_root_as_backup_folder_excludes_its_files():
+    root = os.path.abspath(os.sep)
+    assert batch.exclude_under([os.path.join(root, "Album", "song.wav")], root) == []
+
+
+@pytest.mark.parametrize("damaged", [b"ORIG", b"ANDERES!"])
+def test_damaged_backup_from_an_earlier_run_does_not_count(tmp_path, damaged):
+    bak = tmp_path / "bak"
+    song = _write(tmp_path / "A" / "song.wav", b"ORIGINAL")
+    _overwrite(song.parent, bak)
+    (bak / "song.wav").write_bytes(damaged)
+    _overwrite(song.parent, bak)
+    # Das echte Original ist weg, aber der letzte vorhandene Stand bleibt erhalten.
+    assert _secured(bak) == sorted([damaged, b"ORIGINAL+gain"])
+
+
+def test_name_taken_by_another_program_is_not_replaced(tmp_path, monkeypatch):
+    bak = tmp_path / "bak"
+    song = _write(tmp_path / "A" / "song.wav", b"ORIGINAL")
+    real_stat = shutil.copystat
+
+    def other_program_is_faster(src, dst, **kwargs):
+        real_stat(src, dst, **kwargs)
+        if not (bak / "song.wav").exists():
+            (bak / "song.wav").write_bytes(b"FREMD")
+
+    monkeypatch.setattr(shutil, "copystat", other_program_is_faster)
+    _overwrite(song.parent, bak)
+    assert _secured(bak) == [b"FREMD", b"ORIGINAL"]
+
+
+def test_locked_list_does_not_stop_the_run(tmp_path):
+    bak = tmp_path / "bak"
+    song = _write(tmp_path / "A" / "song.wav", b"ORIGINAL")
+    (bak / backups.MANIFEST_NAME).mkdir(parents=True)  # nicht ersetzbar
+    result = _overwrite(song.parent, bak)
+    assert result.error_count == 0
+    assert _secured(bak) == [b"ORIGINAL"]

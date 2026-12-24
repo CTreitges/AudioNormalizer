@@ -70,13 +70,34 @@ def test_estimated_or_unknown_durations_are_not_compared(run, tmp_path):
     assert run(src, AudioInfo(duration=60.0), "N/A").success
 
 
-@pytest.mark.parametrize("declared", [0, 0x7FFFF000, 0xFFFFFFFF])
+@pytest.mark.parametrize("declared", [0, 0x7FFFF000, 0x80000000, 0xFFFFFFFF])
 def test_streamed_wav_without_a_length_passes(run, tmp_path, declared):
     src = _wav(tmp_path / "a.wav", 5)
     raw = bytearray(src.read_bytes())
     raw[40:44] = struct.pack("<I", declared)
     src.write_bytes(bytes(raw))
     assert run(src, AudioInfo(duration=5.0), "00:00:05.00").success
+
+
+def test_wrong_byte_rate_or_compressed_wav_passes(run, tmp_path):
+    src = _wav(tmp_path / "a.wav", 5)
+    raw = bytearray(src.read_bytes())
+    raw[28:32] = struct.pack("<I", 100)  # Byterate im Kopf falsch
+    src.write_bytes(bytes(raw))
+    assert run(src, AudioInfo(duration=5.0), "00:00:05.00").success
+    raw[20:22] = struct.pack("<H", 0x55)  # MP3 im WAV-Behälter
+    src.write_bytes(bytes(raw))
+    assert run(src, AudioInfo(duration=5.0), "00:00:05.00").success
+
+
+def test_longer_video_is_not_mistaken_for_missing_audio(run, tmp_path):
+    src = tmp_path / "a.m4a"
+    src.write_bytes(b"x")
+    video = "Stream #0:0: Audio: aac\n  Stream #0:1: Video: h264, yuv420p"
+    cover = "Stream #0:0: Audio: aac\n  Stream #0:1: Video: mjpeg, 600x600 (attached pic)"
+    assert run(src, AudioInfo(duration=60.0), "00:00:40.00", video).success
+    with pytest.raises(RuntimeError, match="unvollständig"):
+        run(src, AudioInfo(duration=60.0), "00:00:40.00", cover)
 
 
 # --------------------------- mit echtem FFmpeg --------------------------- #

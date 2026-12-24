@@ -152,7 +152,7 @@ Die gesamte Logik ist UI-frei und damit test- und scriptbar. Tests: `python -m p
 - **Bittiefe & Sample-Rate** verlustfreier Formate werden übernommen (24-bit-FLAC bleibt 24-bit). Bei Reduktion auf 16 bit wird Dither (triangular) angewandt.
 - **Opus** wird immer auf 48 kHz resampled (libopus-Vorgabe).
 - **Rekordbox-Modus** (Standard für WAV/FLAC): max. 24-bit/96 kHz, Standard-RIFF-WAV, WAV ohne Quell-Metadaten. Auf der Linux/macOS-Build wird die gebündelte FFmpeg-Binary bei Bedarf ausführbar gemacht.
-- **Abgeschnittene Quellen** werden als Fehler gemeldet und nicht angefasst, sofern die Datei ihre volle Länge angibt (WAV, FLAC, MP3 mit Xing-Kopf, M4A). OGG, Opus, AAC und MP3 ohne Kopf enthalten diese Angabe nicht.
+- **Abgeschnittene Quellen** werden als Fehler gemeldet und nicht angefasst, sofern die Datei ihre volle Länge angibt (unkomprimiertes WAV bis 2 GB, FLAC, MP3 mit Xing-Kopf, M4A). OGG, Opus, AAC, RF64 und MP3 ohne Kopf werden nicht geprüft.
 - Das Feld „Titelnummer" (Track) wird als Indikator überschrieben (0 = Peak, 1 = Loudness).
 
 ---
