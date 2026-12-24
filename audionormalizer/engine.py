@@ -19,10 +19,12 @@ import uuid
 from typing import List, Optional
 
 from .ffmpeg_locator import FFmpegTools
-from .models import AudioInfo, FileResult, Measurement, Mode, NormalizeParams
-from .probe import expected_duration, probe
+from .models import (
+    LOSSLESS_EXTS, AudioInfo, FileResult, Measurement, Mode, NormalizeParams,
+)
+from .probe import expected_duration, probe, written_duration
 from .procutil import CancelledError, run_cancellable
-from . import backups
+from . import backups, mp4_length
 from . import measure as _measure
 
 
@@ -245,9 +247,20 @@ def build_temp_path(output_path: str) -> str:
     return os.path.join(out_dir, f".{base}.{uuid.uuid4().hex[:8]}{TEMP_MARKER}{ext}")
 
 
-# Fehlt am Ende mehr als das, war die Quelle abgeschnitten. Kleinere
-# Abweichungen entstehen durch Encoder-Auffüllung und Rundung.
-_MAX_MISSING_SECONDS = 1.0
+# Fehlt am Ende mehr als erlaubt, war die Quelle abgeschnitten.
+#
+# FFmpeg nennt Zeiten auf 0,01 s genau, und mancher WAV-Kopf zählt ein paar Bytes
+# zu viel: dafür die feste Reserve.
+#
+# Verlustbehaftete Formate arbeiten mit ganzen Blöcken. Der Encoder stellt Stille
+# voran und füllt den letzten Block auf; die Quelle zählt beides je nach Datei mit,
+# FFmpeg schneidet es ab. Bei AAC sind das üblich 2112 Samples Vorlauf plus bis zu
+# 1023 am Ende, bei HE-AAC mit doppelt so langen Blöcken rund das Doppelte. Vier
+# HE-AAC-Blöcke zu 2048 decken das. HE-AAC gibt es erst ab etwa 22 kHz, darunter
+# genügt die Obergrenze: 3135 Samples sind bei 8 kHz 0,39 s.
+_MISSING_SECONDS = 0.05
+_MISSING_SAMPLES_LOSSY = 4 * 2048
+_MISSING_SECONDS_MAX = 0.45
 
 _RE_TIME = re.compile(r"\btime=(?:(\d+):(\d+):(\d+(?:\.\d+)?)|N/A)")
 
@@ -261,20 +274,44 @@ def _written_seconds(ffmpeg_log: str) -> Optional[float]:
     return int(h) * 3600 + int(m) * 60 + float(s)
 
 
-def _check_complete(file_path: str, info: AudioInfo, tools: FFmpegTools, ffmpeg_log: str) -> None:
-    """Wirft, wenn FFmpeg deutlich weniger lesen konnte, als die Quelle angibt.
+def _allowed_missing(file_path: str, info: AudioInfo) -> float:
+    """Sekunden, die auch bei einer heilen Quelle fehlen dürfen."""
+    if file_path.lower().endswith(LOSSLESS_EXTS):
+        return _MISSING_SECONDS
+    return min(_MISSING_SECONDS + _MISSING_SAMPLES_LOSSY / (info.sample_rate or 44100),
+               _MISSING_SECONDS_MAX)
+
+
+def _check_complete(file_path: str, info: AudioInfo, tools: FFmpegTools,
+                    ffmpeg_log: str, result_path: str) -> None:
+    """Wirft, wenn das Ergebnis kürzer ist, als die Quelle angibt.
 
     FFmpeg selbst meldet abgeschnittene Dateien meist als Erfolg (Exit 0).
     """
-    written = _written_seconds(ffmpeg_log)
-    if written is None:
-        return
-    expected = expected_duration(file_path, info, tools, written + _MAX_MISSING_SECONDS)
-    if expected is not None and expected - written > _MAX_MISSING_SECONDS:
-        raise RuntimeError(
-            f"Quelle unvollständig: laut Dateikopf {expected:.1f} s, lesbar nur "
-            f"{written:.1f} s. Die Datei wurde nicht verändert."
-        )
+    allowed = _allowed_missing(file_path, info)
+    declared = mp4_length.audio_seconds(file_path)
+    results = mp4_length.audio_seconds(result_path)
+    if declared and results:  # M4A nach M4A: jede Tonspur für sich
+        if len(results) < len(declared):
+            raise RuntimeError(
+                f"Quelle unvollständig: laut Dateikopf {len(declared)} Tonspuren, lesbar nur "
+                f"{len(results)}. Die Datei wurde nicht verändert."
+            )
+        pairs = list(zip(declared, results))
+    else:
+        written = _written_seconds(ffmpeg_log)
+        expected = expected_duration(file_path, info, tools, (written or 0.0) + allowed)
+        if expected is not None and (written is None or len(declared) > 1):
+            # "time=N/A", oder mehrere Spuren: Da melden ältere Versionen nur, wie
+            # weit die kürzeste reicht. Dann entscheidet die geschriebene Datei.
+            written = written_duration(result_path, tools)
+        pairs = [(expected, written)]
+    for expected, written in pairs:
+        if expected is not None and expected - written > allowed:
+            raise RuntimeError(
+                f"Quelle unvollständig: laut Dateikopf {expected:.2f} s, lesbar nur "
+                f"{written:.2f} s. Die Datei wurde nicht verändert."
+            )
 
 
 def normalize_file(
@@ -338,7 +375,7 @@ def normalize_file(
         if cancel is not None and cancel.is_set():
             raise CancelledError()
         log = _run_ffmpeg(cmd, cancel)
-        _check_complete(file_path, info, tools, log)
+        _check_complete(file_path, info, tools, log, tmp_path)
         if secured:
             backups.remember_result(tmp_path, secured)
             backups.ensure_unchanged(file_path, secured)

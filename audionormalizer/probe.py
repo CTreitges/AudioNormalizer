@@ -10,8 +10,9 @@ import json
 import os
 import re
 import struct
-from typing import Optional
+from typing import List, Optional
 
+from . import mp4_length
 from .ffmpeg_locator import FFmpegTools
 from .models import AudioInfo
 from .procutil import run
@@ -26,8 +27,10 @@ _RE_HZ = re.compile(r"(\d+)\s*Hz")
 _RE_KBPS = re.compile(r"(\d+)\s*kb/s")
 _RE_BITS = re.compile(r"\((\d+)\s*bit\)")
 _RE_NCHAN = re.compile(r"(\d+)\s*channels?")
-# Am Zeilenanfang, sonst träfe es auch Tags wie "comment : Duration: 1:02:33".
-_RE_DURATION = re.compile(r"^\s*Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", re.MULTILINE)
+# FFmpeg rückt die echte Zeile um genau zwei Zeichen ein, Tags weiter.
+_RE_DURATION = re.compile(r"^  Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", re.MULTILINE)
+# Nicht jede Zeile mit "Audio:": Das kann auch im Titel stehen.
+_RE_AUDIO_LINE = re.compile(r"\s*Stream #\d+:\d+.*?: Audio:")
 # Sample-Format-Tokens, die FFmpeg in der Stream-Zeile listet.
 _SAMPLE_FMTS = ("u8", "s16", "s32", "s64", "flt", "dbl",
                 "u8p", "s16p", "s32p", "s64p", "fltp", "dblp")
@@ -48,6 +51,19 @@ def _bits_from_sample_fmt(sfmt: str) -> int:
     return 0
 
 
+def _durations(stderr: str) -> List[float]:
+    """Alle Längenangaben. Ein Tag mit Zeilenumbruch kann weitere vortäuschen."""
+    return [int(h) * 3600 + int(m) * 60 + float(s) for h, m, s in _RE_DURATION.findall(stderr)]
+
+
+def written_duration(file_path: str, tools: FFmpegTools) -> float:
+    """Länge einer geschriebenen Datei. Im Zweifel die kürzeste Angabe: Tags der
+    Quelle stehen auch im Ergebnis und dürfen es nicht vollständig aussehen lassen.
+    """
+    log = run([tools.ffmpeg, "-hide_banner", "-nostdin", "-i", file_path]).stderr or ""
+    return min(_durations(log), default=0.0)
+
+
 def parse_ffmpeg_stream_info(stderr: str) -> AudioInfo:
     """Parst die erste Audio-Stream-Zeile aus ``ffmpeg -i``-stderr."""
     codec = ""
@@ -56,15 +72,13 @@ def parse_ffmpeg_stream_info(stderr: str) -> AudioInfo:
     bits = 0
     sample_fmt = ""
     bit_rate = 0
-    duration = 0.0
 
-    dm = _RE_DURATION.search(stderr)
-    if dm:
-        h, m, s = dm.groups()
-        duration = int(h) * 3600 + int(m) * 60 + float(s)
+    # Bei der Quelle zählt die längste Angabe, damit ein Tag eine abgeschnittene
+    # Datei nicht als vollständig ausgibt.
+    duration = max(_durations(stderr), default=0.0)
 
     for line in stderr.splitlines():
-        if "Audio:" not in line:
+        if not _RE_AUDIO_LINE.match(line):
             continue
         after = line.split("Audio:", 1)[1].strip()
         # Codec ist das erste Token bis Leerzeichen, Komma oder Klammer.
@@ -180,7 +194,9 @@ def probe(file_path: str, tools: FFmpegTools) -> AudioInfo:
 # (z.B. MP3 ohne Xing-Kopf). Bei variabler Bitrate liegt es weit daneben.
 _RE_ESTIMATED = re.compile(r"^\[[^\n]*\] Estimating duration from bitrate", re.MULTILINE)
 
-# Echtes Video, kein Cover. Tags stehen nie hinter "Stream #".
+_MP4_EXTS = (".m4a", ".aac")
+
+# Echtes Video, kein Cover.
 _RE_VIDEO = re.compile(r"^\s*Stream #[^\n]*?: Video: (?![^\n]*\(attached pic\))", re.MULTILINE)
 
 
@@ -192,8 +208,9 @@ def _is_placeholder_size(size: int) -> bool:
     return size == 0 or size >= 0x7FFFF000
 
 
-# PCM, Float und WAVE_FORMAT_EXTENSIBLE: Größe und Länge hängen fest zusammen.
-_WAV_UNCOMPRESSED_FORMATS = (0x0001, 0x0003, 0xFFFE)
+# PCM, Float, A-law, µ-law und WAVE_FORMAT_EXTENSIBLE: Größe und Länge hängen
+# fest zusammen.
+_WAV_FIXED_RATE_FORMATS = (0x0001, 0x0003, 0x0006, 0x0007, 0xFFFE)
 
 
 def _pcm_byte_rate(fmt: bytes) -> int:
@@ -206,7 +223,7 @@ def _pcm_byte_rate(fmt: bytes) -> int:
     if len(fmt) < 16:
         return 0
     tag, channels, rate, _byte_rate, block_align, bits = struct.unpack("<HHIIHH", fmt[:16])
-    if tag not in _WAV_UNCOMPRESSED_FORMATS:
+    if tag not in _WAV_FIXED_RATE_FORMATS:
         return 0
     # 20 bit belegen drei ganze Bytes.
     return rate * max(block_align, channels * ((bits + 7) // 8))
@@ -221,16 +238,20 @@ def _wav_header_duration(file_path: str) -> Optional[float]:
     try:
         with open(file_path, "rb") as fh:
             riff = fh.read(12)
-            if riff[:4] != b"RIFF" or riff[8:] != b"WAVE":
+            if riff[:4] not in (b"RIFF", b"RF64") or riff[8:] != b"WAVE":
                 return None
             byte_rate = 0
+            long_size = 0
             while len(chunk := fh.read(8)) == 8:
                 size = int.from_bytes(chunk[4:], "little")
                 if chunk[:4] == b"data":
-                    if _is_placeholder_size(size) or not byte_rate:
-                        return None
-                    return size / byte_rate
+                    if _is_placeholder_size(size):
+                        size = long_size
+                    return size / byte_rate if size and byte_rate else None
                 start = fh.tell()
+                if chunk[:4] == b"ds64" and riff[:4] == b"RF64":
+                    # WAV über 4 GB: Die Größe von "data" steht hier als 64-bit-Zahl.
+                    long_size = int.from_bytes(fh.read(16)[8:], "little")
                 if chunk[:4] == b"fmt ":
                     byte_rate = _pcm_byte_rate(fh.read(16))
                 # Chunks beginnen immer an geraden Positionen.
@@ -240,6 +261,46 @@ def _wav_header_duration(file_path: str) -> Optional[float]:
     return None
 
 
+# Abtastraten von MPEG 1; MPEG 2 hat die halben, MPEG 2.5 ein Viertel davon.
+_MP3_RATES = (44100, 48000, 32000)
+
+
+def _mp3_header_duration(file_path: str) -> Optional[float]:
+    """Länge laut Xing-, Info- oder VBRI-Kopf im ersten Block, sonst ``None``.
+
+    FFmpeg verwirft diese Angabe und schätzt, wenn hinter dem Ton noch viel folgt
+    (großes APE-Tag, zweite MP3). Der Kopf selbst bleibt richtig.
+    """
+    try:
+        with open(file_path, "rb") as fh:
+            start = 0
+            while (tag := fh.read(10))[:3] == b"ID3" and len(tag) == 10:
+                # Größe in vier Bytes zu je 7 bit, dazu der Kopf und evtl. ein Fuß.
+                size = sum((byte & 0x7F) << shift for byte, shift in zip(tag[6:], (21, 14, 7, 0)))
+                start += 10 + size + (10 if tag[5] & 0x10 else 0)
+                fh.seek(start)
+            fh.seek(start)
+            block = fh.read(4096).lstrip(b"\0")
+    except OSError:
+        return None
+    # Elf gesetzte Bits, dann zwei für die Version (1 = ungültig) und zwei für Layer III.
+    if len(block) < 60 or block[0] != 0xFF or block[1] & 0xE6 != 0xE2:
+        return None
+    version, rate_index, mono = block[1] >> 3 & 3, block[2] >> 2 & 3, block[3] >> 6 == 3
+    if version == 1 or rate_index == 3:
+        return None
+    mpeg1 = version == 3
+    rate = _MP3_RATES[rate_index] // {3: 1, 2: 2, 0: 4}[version]
+    xing = 4 + ((17 if mono else 32) if mpeg1 else (9 if mono else 17))
+    if block[xing:xing + 4] in (b"Xing", b"Info") and block[xing + 7] & 1:
+        count = int.from_bytes(block[xing + 8:xing + 12], "big")
+    elif block[36:40] == b"VBRI":
+        count = int.from_bytes(block[50:54], "big")
+    else:
+        return None
+    return count * (1152 if mpeg1 else 576) / rate or None
+
+
 def expected_duration(file_path: str, info: AudioInfo, tools: FFmpegTools,
                       plausible: float) -> Optional[float]:
     """Länge in Sekunden, die die Quelle selbst angibt; ``None`` = unbekannt.
@@ -247,10 +308,21 @@ def expected_duration(file_path: str, info: AudioInfo, tools: FFmpegTools,
     Angaben bis ``plausible`` gelten ungeprüft. Nur darüber lohnt der
     zusätzliche FFmpeg-Aufruf, der bloße Schätzwerte aussortiert.
     """
-    if file_path.lower().endswith(".wav"):
+    ext = os.path.splitext(file_path)[1].lower()
+    if ext == ".wav":
         return _wav_header_duration(file_path)
+    movie = mp4_length.read_tracks(file_path) if ext in _MP4_EXTS else None
+    if movie and movie[0]:
+        return max(movie[0])
+    if ext == ".mp3" and (seconds := _mp3_header_duration(file_path)):
+        return seconds
     if info.duration <= plausible:
         return info.duration or None
+    # Wo die Datei selbst Auskunft gibt, zählt nicht der Text von FFmpeg: Darin
+    # stehen auch Tags, und die können jede Zeile nachahmen.
+    if movie:
+        return None if movie[1] else info.duration  # die Länge gilt womöglich dem Bild
+    if ext == ".flac":
+        return info.duration
     log = run([tools.ffmpeg, "-hide_banner", "-nostdin", "-i", file_path]).stderr or ""
-    # Mit einem echten Video gilt die Länge womöglich dem Bild.
     return None if _RE_VIDEO.search(log) or _RE_ESTIMATED.search(log) else info.duration
