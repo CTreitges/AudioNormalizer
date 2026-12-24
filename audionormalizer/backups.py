@@ -18,6 +18,7 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import threading
 import uuid
 from dataclasses import dataclass
@@ -63,6 +64,22 @@ def _candidates(backup_path: str) -> Iterator[str]:
         number += 1
 
 
+def _entries(directory: str, containing: str = "") -> Iterator[Tuple[str, str, str]]:
+    """Gültige Einträge der Liste, wahlweise nur aus Zeilen mit ``containing``."""
+    with open(os.path.join(directory, MANIFEST_NAME), encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            if containing not in line:      # spart das Zerlegen fast aller Zeilen
+                continue
+            try:
+                entry = json.loads(line)
+                result, name, original = (str(entry[key]) for key in ("result", "backup", "original"))
+            except (ValueError, KeyError, TypeError, RecursionError):
+                continue
+            # Nur Dateien aus diesem Ordner, keine Pfade nach außen.
+            if name == os.path.basename(name) not in ("", ".", ".."):
+                yield result, name, original
+
+
 def _find_entry(directory: str, digest: str) -> Optional[Tuple[str, str]]:
     """Name und Prüfsumme der Sicherung zum Ergebnis ``digest``.
 
@@ -71,21 +88,52 @@ def _find_entry(directory: str, digest: str) -> Optional[Tuple[str, str]]:
     """
     found = None
     try:
-        with open(os.path.join(directory, MANIFEST_NAME), encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                if digest not in line:      # spart das Zerlegen fast aller Zeilen
-                    continue
-                try:
-                    entry = json.loads(line)
-                    result, name, original = entry["result"], str(entry["backup"]), str(entry["original"])
-                except (ValueError, KeyError, TypeError, RecursionError):
-                    continue
-                # Nur Dateien aus diesem Ordner, keine Pfade nach außen.
-                if result == digest and name == os.path.basename(name) not in ("", ".", ".."):
-                    found = name, original
+        for result, name, original in _entries(directory, digest):
+            if result == digest:
+                found = name, original
     except OSError:
         pass
     return found
+
+
+def _add_entry(directory: str, entry: Tuple[str, str, str]) -> None:
+    """Hängt einen Eintrag an die Liste an."""
+    def line(entry: Tuple[str, str, str]) -> bytes:
+        # Der Umbruch steht vorn: So beginnt der Eintrag auch dann eine eigene
+        # Zeile, wenn der vorige nur halb geschrieben wurde. json.dumps liefert
+        # nur ASCII; Dateinamen müssen kein gültiges Unicode sein.
+        return ("\n" + json.dumps(dict(zip(("result", "backup", "original"), entry)))).encode("ascii")
+
+    path = os.path.join(directory, MANIFEST_NAME)
+    try:
+        info = os.lstat(path)
+        linked = not stat.S_ISREG(info.st_mode) or info.st_nlink > 1
+    except FileNotFoundError:
+        linked = False
+    if not linked:
+        try:
+            with open(path, "ab") as fh:
+                fh.write(line(entry))
+                fh.flush()
+                os.fsync(fh.fileno())
+            return
+        except PermissionError:
+            pass    # Schreibgeschützt; Ersetzen ist außer unter Windows trotzdem möglich.
+
+    # Bei einer Verknüpfung träfe das Anhängen die Datei dahinter, womöglich
+    # eine Sicherung. Deshalb bekommt der Ordner einmal eine eigene Liste.
+    try:
+        entries = [*_entries(directory), entry]
+    except FileNotFoundError:       # Verknüpfung ins Leere
+        entries = [entry]
+    tmp = _temp_path(directory)
+    try:
+        with open(tmp, "wb") as fh:
+            fh.writelines(map(line, entries))
+        _flush_to_disk(tmp)
+        os.replace(tmp, path)
+    finally:
+        _remove_quietly(tmp)
 
 
 def _temp_path(directory: str) -> str:
@@ -213,17 +261,10 @@ def remember_result(result_path: str, secured: Secured) -> None:
     dieses Ergebnis die Quelle und wird nicht als neues Original gesichert.
     """
     directory, name = os.path.split(os.path.abspath(secured.path))
-    entry = {"result": file_digest(result_path), "backup": name, "original": secured.original_digest}
-    # Der Umbruch steht vorn: So beginnt der Eintrag auch dann eine eigene Zeile,
-    # wenn der vorige nur halb geschrieben wurde. json.dumps liefert nur ASCII;
-    # Dateinamen müssen kein gültiges Unicode sein.
-    line = ("\n" + json.dumps(entry)).encode("ascii")
+    entry = file_digest(result_path), name, secured.original_digest
     with _manifest_lock:
         try:
-            with open(os.path.join(directory, MANIFEST_NAME), "ab") as fh:
-                fh.write(line)
-                fh.flush()
-                os.fsync(fh.fileno())
+            _add_entry(directory, entry)
         except OSError:
             # Etwa weil die Liste gesperrt ist. Das Original ist gesichert; der
             # nächste Lauf sichert einmal zu viel.

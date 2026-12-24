@@ -206,6 +206,13 @@ def test_backups_reached_through_a_link_are_not_processed(tmp_path):
     assert old.read_bytes() == b"SICHERUNG"
 
 
+def test_files_behind_a_link_inside_the_folder_are_not_processed(tmp_path):
+    song = _write(tmp_path / "woanders" / "song.wav", b"ORIGINAL")
+    (tmp_path / "bak").mkdir()
+    _link_folder(tmp_path / "bak" / "link", song.parent)
+    assert batch.exclude_under([str(tmp_path / "bak" / "link" / "song.wav")], str(tmp_path / "bak")) == []
+
+
 def test_drive_root_as_backup_folder_excludes_its_files():
     root = os.path.abspath(os.sep)
     assert batch.exclude_under([os.path.join(root, "Album", "song.wav")], root) == []
@@ -437,3 +444,46 @@ def test_entry_belongs_to_its_result_only(tmp_path):
              {"result": "def", "backup": "abc.wav", "original": "2"}]
     (tmp_path / backups.MANIFEST_NAME).write_text("\n".join(map(json.dumps, lines)), encoding="ascii")
     assert backups._find_entry(str(tmp_path), "abc") == ("a.wav", "1")
+
+
+@pytest.mark.parametrize("link", [os.link, os.symlink], ids=["hard", "symbolic"])
+def test_list_that_links_to_another_file_leaves_that_file_alone(tmp_path, link):
+    """Anhängen träfe die Datei dahinter, im schlimmsten Fall die einzige Sicherung."""
+    bak = tmp_path / "bak"
+    song = _write(tmp_path / "A" / "song.wav", b"ORIGINAL")
+    only_backup = _write(bak / "song.wav", b"ORIGINAL")
+    try:
+        link(only_backup, bak / backups.MANIFEST_NAME)
+    except OSError:
+        pytest.skip("Verknüpfung nicht erlaubt")
+    for _ in range(2):
+        assert _overwrite(song.parent, bak).error_count == 0
+    assert only_backup.read_bytes() == b"ORIGINAL"
+    assert _secured(bak) == [b"ORIGINAL"]
+
+
+def test_linked_list_keeps_its_entries(tmp_path):
+    """Etwa wenn ein Sicherungsprogramm den Backup-Ordner mit harten Links kopiert."""
+    bak = tmp_path / "bak"
+    songs = [_write(tmp_path / name / f"{name}.wav", name.encode()) for name in "AB"]
+    _overwrite(songs[0].parent, bak)
+    copy = tmp_path / "Kopie"
+    os.link(bak / backups.MANIFEST_NAME, copy)
+    before = copy.read_bytes()
+    _overwrite(songs[1].parent, bak)
+    assert copy.read_bytes() == before
+    for song in songs:
+        _overwrite(song.parent, bak)
+    assert _secured(bak) == [b"A", b"B"]
+    assert not [n for n in os.listdir(bak) if n.endswith(".tmp")]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows ersetzt keine schreibgeschützte Datei")
+def test_read_only_list_does_not_cost_a_copy_per_run(tmp_path):
+    bak = tmp_path / "bak"
+    song = _write(tmp_path / "A" / "song.wav", b"ORIGINAL")
+    _overwrite(song.parent, bak)
+    (bak / backups.MANIFEST_NAME).chmod(0o444)
+    for _ in range(3):
+        _overwrite(song.parent, bak)
+    assert _secured(bak) == [b"ORIGINAL"]
