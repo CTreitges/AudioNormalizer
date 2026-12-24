@@ -539,6 +539,13 @@ class NormalizerApp(QMainWindow):
             mapping = _batch.build_output_mapping(files, target_dir, self.file_bases)
             if not self._check_collisions(mapping, "Zielpfad"):
                 return
+            # Bei einer einzelnen Datei fragt der Speichern-Dialog selbst nach.
+            existing = _batch.existing_targets(mapping)
+            if existing:
+                QMessageBox.information(
+                    self, "Dateien vorhanden",
+                    f"{len(existing)} Datei(en) gibt es im Zielordner schon.\n"
+                    "Sie werden ohne Sicherung durch die neuen Ergebnisse ersetzt.")
 
         self.current_output_mapping = mapping
         self.current_params = params

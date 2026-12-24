@@ -271,3 +271,48 @@ def test_message_text_readable_in_system_theme(system_theme, window, message):
     ratio = _text_contrast(shots[0][1])
     assert ratio >= _MIN_CONTRAST, (
         f"{message} ({system_theme}): Kontrast {ratio:.2f}:1")
+
+
+# --------------------------------------------------------------------------- #
+# Hinweis auf vorhandene Zieldateien
+# --------------------------------------------------------------------------- #
+class _FakeWorker:
+    """Statt des Threads: merkt sich nur, womit der Lauf gestartet wurde."""
+
+    started = []
+
+    def __init__(self, files, mapping, params, tools, backup_mapping=None):
+        self.mapping = mapping
+        for signal in ("phase", "progress", "file_done", "error", "done"):
+            setattr(self, signal, self)
+
+    def connect(self, _slot):
+        pass
+
+    def isRunning(self):
+        return False
+
+    def start(self):
+        self.started.append(self.mapping)
+
+
+@pytest.mark.parametrize("existing", [["a.mp3"], []], ids=["vorhanden", "leer"])
+def test_existing_targets_are_reported_and_the_run_starts(window, tmp_path, monkeypatch, existing):
+    """Der Ordnermodus ersetzte vorhandene Dateien im Zielordner ohne ein Wort."""
+    source = _make_tree(tmp_path / "Musik")
+    target = tmp_path / "Ziel"
+    (target / "Album A").mkdir(parents=True)
+    for name in existing:
+        (target / "Album A" / name).write_bytes(b"alt")
+    monkeypatch.setattr("audionormalizer.gui.app.QFileDialog.getExistingDirectory",
+                        lambda *_a, **_k: str(target))
+    monkeypatch.setattr("audionormalizer.gui.app.NormalizeWorker", _FakeWorker)
+    monkeypatch.setattr(_FakeWorker, "started", [])
+    window.tools = object()
+    window.add_paths([str(source)])
+
+    shots = _capture_message(window._on_normalize_clicked)
+
+    assert [text.split(" im ")[0] for text, _ in shots] == ["1 Datei(en) gibt es"] * len(existing)
+    assert [sorted(m.values()) for m in _FakeWorker.started] == [
+        [str(target / "Album A" / "Disc 2" / "b.mp3"), str(target / "Album A" / "a.mp3")]]

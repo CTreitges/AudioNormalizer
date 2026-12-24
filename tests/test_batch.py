@@ -146,6 +146,20 @@ def test_exclude_under_skips_previous_output(tmp_path):
     assert os.path.dirname(kept[0]) == str(tmp_path)
 
 
+def test_exclude_under_resolves_each_path_only_once(tmp_path, monkeypatch):
+    """realpath fragt das Dateisystem; mehrfach je Datei stand die Oberfläche still."""
+    files = [str(tmp_path / f"{i}.mp3") for i in range(5)]
+    real, resolved = os.path.realpath, []
+
+    def counting(path, *args, **kwargs):
+        resolved.append(str(path))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os.path, "realpath", counting)
+    assert exclude_under(files, str(tmp_path / "out")) == files
+    assert sorted(resolved) == sorted([*files, str(tmp_path / "out")])
+
+
 def test_exclude_under_without_directory_keeps_all():
     assert exclude_under(["a.wav", "b.wav"], "") == ["a.wav", "b.wav"]
 

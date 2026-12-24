@@ -200,6 +200,10 @@ def run(argv: Optional[List[str]] = None) -> int:
             return 1
         for src in _warn_overwrite(mapping):
             print(f"HINWEIS: Ziel überschreibt Quelle: {src}")
+        existing = _batch.existing_targets(mapping)
+        if existing:
+            print(f"HINWEIS: {len(existing)} Datei(en) gibt es im Ziel schon. "
+                  f"Ein Lauf ersetzt sie ohne Sicherung.")
 
     print(f"{len(files)} Datei(en), Modus: {mode.label}"
           + (" [Überschreiben]" if args.overwrite else ""))
