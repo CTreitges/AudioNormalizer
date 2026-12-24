@@ -163,11 +163,11 @@ def format_collisions(collisions: Dict[str, List[str]], limit: int = 5) -> str:
 
 
 def existing_backups(backup_mapping: Dict[str, str]) -> List[str]:
-    """Backup-Pfade, die es schon gibt (aus einem früheren Lauf).
+    """Backup-Pfade, die es schon gibt (früherer Lauf oder anderes Album).
 
-    Sie werden bewusst nicht überschrieben – siehe ``engine.normalize_file``.
-    Der Aufrufer soll das aber melden, damit niemand ein Backup des aktuellen
-    Zustands erwartet und dann eines vom letzten Mal vorfindet.
+    Sie werden bewusst nicht überschrieben – siehe ``backups``. Der Aufrufer
+    soll das melden, damit niemand unter diesem Namen ein Backup des aktuellen
+    Zustands erwartet.
     """
     return sorted(dst for dst in backup_mapping.values() if os.path.exists(dst))
 
@@ -181,9 +181,14 @@ def exclude_under(files: List[str], directory: str) -> List[str]:
     """
     if not directory:
         return list(files)
-    target = os.path.normcase(os.path.abspath(directory)) + os.sep
+    def inside(resolve: Callable[[str], str], f: str) -> bool:
+        # join statt "+ os.sep": Eine Laufwerkswurzel endet schon auf dem Trenner.
+        target = os.path.join(os.path.normcase(resolve(directory)), "")
+        return os.path.normcase(resolve(f)).startswith(target)
+
+    # realpath erkennt denselben Ordner auch über Verknüpfungen.
     return [f for f in files
-            if not os.path.normcase(os.path.abspath(f)).startswith(target)]
+            if not inside(os.path.abspath, f) and not inside(os.path.realpath, f)]
 
 
 def infer_source_folder(files: List[str], bases: Optional[Dict[str, str]] = None) -> str:

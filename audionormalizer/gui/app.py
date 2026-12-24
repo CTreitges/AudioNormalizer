@@ -504,8 +504,8 @@ class NormalizerApp(QMainWindow):
                 QMessageBox.information(
                     self, "Backups vorhanden",
                     f"{len(already)} Backup(s) liegen bereits im gewählten Ordner "
-                    "und bleiben unverändert.\n\nSie sichern das echte Original – "
-                    "würden sie überschrieben, ginge es verloren.")
+                    "und bleiben unverändert.\n\nNoch nicht gesicherte Originale "
+                    "mit gleichem Namen kommen zusätzlich als „Name (2)“ dazu.")
             self.current_target_dir = backup_dir
         elif len(files) == 1:
             src = files[0]

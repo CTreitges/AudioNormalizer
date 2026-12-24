@@ -13,15 +13,16 @@ Clipping-Schutz, indem der Gain gedeckelt wird (nicht durch einen Limiter).
 from __future__ import annotations
 
 import os
-import shutil
+import re
 import threading
 import uuid
 from typing import List, Optional
 
 from .ffmpeg_locator import FFmpegTools
 from .models import AudioInfo, FileResult, Measurement, Mode, NormalizeParams
-from .probe import probe
+from .probe import expected_duration, probe
 from .procutil import CancelledError, run_cancellable
+from . import backups
 from . import measure as _measure
 
 
@@ -244,6 +245,38 @@ def build_temp_path(output_path: str) -> str:
     return os.path.join(out_dir, f".{base}.{uuid.uuid4().hex[:8]}{TEMP_MARKER}{ext}")
 
 
+# Fehlt am Ende mehr als das, war die Quelle abgeschnitten. Kleinere
+# Abweichungen entstehen durch Encoder-Auffüllung und Rundung.
+_MAX_MISSING_SECONDS = 1.0
+
+_RE_TIME = re.compile(r"\btime=(?:(\d+):(\d+):(\d+(?:\.\d+)?)|N/A)")
+
+
+def _written_seconds(ffmpeg_log: str) -> Optional[float]:
+    """Länge des geschriebenen Ergebnisses laut letzter Fortschrittszeile."""
+    times = _RE_TIME.findall(ffmpeg_log or "")
+    if not times or not times[-1][0]:
+        return None
+    h, m, s = times[-1]
+    return int(h) * 3600 + int(m) * 60 + float(s)
+
+
+def _check_complete(file_path: str, info: AudioInfo, tools: FFmpegTools, ffmpeg_log: str) -> None:
+    """Wirft, wenn FFmpeg deutlich weniger lesen konnte, als die Quelle angibt.
+
+    FFmpeg selbst meldet abgeschnittene Dateien meist als Erfolg (Exit 0).
+    """
+    written = _written_seconds(ffmpeg_log)
+    if written is None:
+        return
+    expected = expected_duration(file_path, info, tools, written + _MAX_MISSING_SECONDS)
+    if expected is not None and expected - written > _MAX_MISSING_SECONDS:
+        raise RuntimeError(
+            f"Quelle unvollständig: laut Dateikopf {expected:.1f} s, lesbar nur "
+            f"{written:.1f} s. Die Datei wurde nicht verändert."
+        )
+
+
 def normalize_file(
     file_path: str,
     output_path: str,
@@ -256,7 +289,8 @@ def normalize_file(
     """Normalisiert eine Datei und schreibt das Ergebnis atomar nach ``output_path``.
 
     Ist ``backup_path`` gesetzt (Überschreiben-Modus), wird die Originaldatei
-    vor der Verarbeitung dorthin kopiert. Da ``output_path`` dann == ``file_path``
+    vor der Verarbeitung dorthin gesichert, bei belegtem Namen unter einem
+    neuen (siehe ``backups``). Da ``output_path`` dann == ``file_path``
     ist, schützt das atomare Temp+Replace die Originaldatei während des Laufs.
     """
     result = FileResult(input_path=file_path, output_path=output_path)
@@ -264,15 +298,8 @@ def normalize_file(
     if cancel is not None and cancel.is_set():
         raise CancelledError()
 
-    # Backup VOR jeglicher Verarbeitung anlegen – aber ein bereits vorhandenes
-    # NIE überschreiben: bei einem zweiten Lauf über dieselben Dateien ist die
-    # Quelle schon normalisiert. Ein Überschreiben würde das echte Original
-    # durch dessen bearbeitete Fassung ersetzen und wäre unwiederbringlich.
-    if backup_path and not os.path.exists(backup_path):
-        bdir = os.path.dirname(backup_path)
-        if bdir:
-            os.makedirs(bdir, exist_ok=True)
-        shutil.copy2(file_path, backup_path)
+    # Backup VOR jeglicher Verarbeitung; ein vorhandenes wird nie überschrieben.
+    secured = backups.secure_original(file_path, backup_path) if backup_path else None
 
     out_dir = os.path.dirname(output_path)
     if out_dir:
@@ -310,7 +337,11 @@ def normalize_file(
     try:
         if cancel is not None and cancel.is_set():
             raise CancelledError()
-        _run_ffmpeg(cmd, cancel)
+        log = _run_ffmpeg(cmd, cancel)
+        _check_complete(file_path, info, tools, log)
+        if secured:
+            backups.remember_result(tmp_path, secured)
+            backups.ensure_unchanged(file_path, secured)
         os.replace(tmp_path, output_path)
     except BaseException:
         if os.path.exists(tmp_path):
