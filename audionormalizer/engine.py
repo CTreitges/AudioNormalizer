@@ -140,7 +140,7 @@ def build_codec_args(output_ext: str, info: Optional[AudioInfo], dither: bool,
                      rekordbox: bool = True) -> List[str]:
     """Baut die FFmpeg-Codec-Argumente passend zum Ziel-Container.
 
-    Verlustfreie Ziele (wav/flac) übernehmen SR/Kanäle/Bittiefe der Quelle.
+    Verlustfreie Ziele (wav/flac, m4a bei ALAC-Quelle) übernehmen SR/Kanäle/Bittiefe der Quelle.
     Verlustbehaftete Ziele übernehmen die Quell-Bitrate, sonst sinnvolle
     Defaults.
 
@@ -187,6 +187,16 @@ def build_codec_args(output_ext: str, info: Optional[AudioInfo], dither: bool,
         args += ["-c:a", "libmp3lame"]
         args += _common_rate_chan()
         args += (["-b:a", str(src_br)] if src_br else ["-q:a", "0"])
+    elif ext == ".m4a" and info.codec_name == "alac":
+        # M4A trägt AAC oder ALAC: Eine verlustfreie Quelle bleibt verlustfrei.
+        args += ["-c:a", "alac"]
+        args += _common_rate_chan()
+        if bps > 16:
+            args += ["-sample_fmt", "s32p"]  # der ALAC-Encoder schreibt daraus 24 bit
+        else:
+            args += ["-sample_fmt", "s16p"]
+            if dither:
+                args += ["-dither_method", "triangular_hp"]
     elif ext in (".m4a", ".aac"):
         args += ["-c:a", "aac"]
         args += _common_rate_chan()

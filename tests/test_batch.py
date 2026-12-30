@@ -1,4 +1,6 @@
+import ntpath
 import os
+import posixpath
 import threading
 
 import pytest
@@ -53,6 +55,21 @@ def test_collect_selection_records_folder_as_base(tmp_path):
     (sub / "a.mp3").write_bytes(b"x")
     sel = collect_selection([str(tmp_path)])
     assert sel.bases[sel.files[0]] == str(tmp_path)
+
+
+@pytest.mark.parametrize("pathmod, first, second", [
+    (ntpath, "C:/Musik\\Album\\a.mp3", "C:/Musik/Album\\a.mp3"),
+    (ntpath, "C:\\Musik\\a.mp3", "c:\\musik\\A.MP3"),
+    (posixpath, "/musik/album/a.mp3", "/musik/./album/a.mp3"),
+])
+def test_path_key_ignores_the_spelling(monkeypatch, pathmod, first, second):
+    monkeypatch.setattr(batch.os, "path", pathmod)
+    assert batch.path_key(first) == batch.path_key(second)
+
+
+def test_path_key_keeps_posix_case(monkeypatch):
+    monkeypatch.setattr(batch.os, "path", posixpath)
+    assert batch.path_key("/musik/a.mp3") != batch.path_key("/musik/A.mp3")
 
 
 def test_collect_selection_single_file_has_no_base(tmp_path):

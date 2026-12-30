@@ -403,8 +403,11 @@ class NormalizerApp(QMainWindow):
     def add_files(self, files: List[str], bases: Optional[Dict[str, str]] = None):
         if files and not self.current_source_folder_name:
             self.current_source_folder_name = os.path.basename(os.path.dirname(files[0]))
+        known = {_batch.path_key(f) for f in self.all_files}
         for f in files:
-            if f not in self.all_files:
+            key = _batch.path_key(f)
+            if key not in known:
+                known.add(key)
                 self.all_files.append(f)
                 self.file_bases[f] = (bases or {}).get(f, "")
                 self.list_rows[f] = self.file_list.count()
