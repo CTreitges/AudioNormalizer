@@ -131,7 +131,7 @@ audionormalizer/
   ffmpeg_locator.py  # FFmpeg/FFprobe finden (PATH, gebündelt, übliche Orte)
   probe.py           # Stream-Parameter (ffprobe ODER ffmpeg -i Parsing)
   backups.py         # Sicherung der Originale im Überschreiben-Modus
-  measure.py         # LUFS + True Peak (loudnorm) / Sample Peak (volumedetect)
+  measure.py         # LUFS + True Peak (loudnorm) / Sample Peak (volumedetect, astats)
   engine.py          # reine Gain-Mathematik + atomare, abbrechbare Verarbeitung
   batch.py           # Qt-freie Orchestrierung (Analyse-/Verarbeitungs-Phase)
   logwriter.py       # Protokolldatei (Legacy-Format)
@@ -162,6 +162,7 @@ Die gesamte Logik ist UI-frei und damit test- und scriptbar. Tests: `python -m p
 ### Unveröffentlicht
 
 **Behoben**
+- **Float-WAV über 0 dB** wurde im Peak-Verfahren abgeschnitten, weil die Messung bei 0 dB endete. Die Spitze landet jetzt auf dem Zielwert, solche Dateien kommen also leiser heraus als bisher.
 - **ALAC wurde zu AAC:** Verlustfreie M4A-Dateien kamen verlustbehaftet heraus. Sie bleiben jetzt ALAC mit der Bittiefe der Quelle (16 oder 24 bit).
 - **Titel doppelt in der Liste**, wenn erst ein Ordner und dann dessen Unterordner gewählt wurde (Windows). Beim Überschreiben im Hybrid-Modus konnten sie doppelt verstärkt werden.
 - **Gleichnamige Tracks verschiedener Alben im selben Backup-Ordner:** Das zweite Original wurde ohne Sicherung überschrieben. Es wird jetzt zusätzlich gesichert.
