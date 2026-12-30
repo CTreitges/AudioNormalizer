@@ -149,7 +149,7 @@ Die gesamte Logik ist UI-frei und damit test- und scriptbar. Tests: `python -m p
 ## Technische Hinweise
 
 - **FFmpeg** wird automatisch erkannt; die gebündelte Binary (imageio-ffmpeg) enthält kein `ffprobe` – die Stream-Analyse fällt dann auf das Parsen von `ffmpeg -i` zurück.
-- **Bittiefe & Sample-Rate** verlustfreier Formate werden übernommen (24-bit-FLAC bleibt 24-bit, ALAC in M4A bleibt ALAC mit 16 oder 24 bit). Bei Reduktion auf 16 bit wird Dither (triangular) angewandt.
+- **Bittiefe & Sample-Rate** verlustfreier Formate werden übernommen (24-bit-FLAC bleibt 24-bit, ALAC in M4A bleibt ALAC mit 16 oder 24 bit, auch mit `--format m4a`). Im Rekordbox-Modus sind es höchstens 96 kHz, auch bei ALAC. Bei Reduktion auf 16 bit wird Dither (triangular) angewandt.
 - **Opus** wird immer auf 48 kHz resampled (libopus-Vorgabe).
 - **Rekordbox-Modus** (Standard für WAV/FLAC): max. 24-bit/96 kHz, Standard-RIFF-WAV, WAV ohne Quell-Metadaten. Auf der Linux/macOS-Build wird die gebündelte FFmpeg-Binary bei Bedarf ausführbar gemacht.
 - **Abgeschnittene Quellen** werden als Fehler gemeldet und nicht angefasst, sofern die Datei ihre volle Länge angibt (unkomprimiertes WAV bis 2 GB, RF64, FLAC, MP3 mit Xing-Kopf, M4A). Fehlen dürfen höchstens 0,05 s, bei MP3 und M4A mit 44,1 kHz 0,24 s, bei niedrigeren Abtastraten bis 0,45 s. Bei OGG, Opus, AAC und MP3 ohne Kopf fällt es meist nicht auf.
@@ -163,7 +163,7 @@ Die gesamte Logik ist UI-frei und damit test- und scriptbar. Tests: `python -m p
 
 **Behoben**
 - **ALAC wurde zu AAC:** Verlustfreie M4A-Dateien kamen verlustbehaftet heraus. Sie bleiben jetzt ALAC mit der Bittiefe der Quelle (16 oder 24 bit).
-- **Titel doppelt in der Liste**, wenn erst ein Ordner und dann dessen Unterordner gewählt wurde (Windows). Im Hybrid-Modus wurden sie doppelt verstärkt.
+- **Titel doppelt in der Liste**, wenn erst ein Ordner und dann dessen Unterordner gewählt wurde (Windows). Beim Überschreiben im Hybrid-Modus konnten sie doppelt verstärkt werden.
 - **Gleichnamige Tracks verschiedener Alben im selben Backup-Ordner:** Das zweite Original wurde ohne Sicherung überschrieben. Es wird jetzt zusätzlich gesichert.
 - **Abgebrochene Sicherungen galten als vollständig.** Kopien bekommen ihren Namen erst, wenn der Inhalt geprüft ist.
 - **Abgeschnittene Quelldateien** wurden als Erfolg gemeldet und ersetzten im Überschreiben-Modus das Original. Das fällt jetzt auch auf, wenn weniger als eine Sekunde fehlt oder Tags der Datei eine falsche Länge vortäuschen.

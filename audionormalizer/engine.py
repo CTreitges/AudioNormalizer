@@ -140,7 +140,8 @@ def build_codec_args(output_ext: str, info: Optional[AudioInfo], dither: bool,
                      rekordbox: bool = True) -> List[str]:
     """Baut die FFmpeg-Codec-Argumente passend zum Ziel-Container.
 
-    Verlustfreie Ziele (wav/flac, m4a bei ALAC-Quelle) übernehmen SR/Kanäle/Bittiefe der Quelle.
+    Verlustfreie Ziele (wav/flac, m4a bei ALAC-Quelle) übernehmen SR/Kanäle/
+    Bittiefe der Quelle.
     Verlustbehaftete Ziele übernehmen die Quell-Bitrate, sonst sinnvolle
     Defaults.
 

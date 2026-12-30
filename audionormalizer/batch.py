@@ -52,7 +52,7 @@ def _is_supported(name: str) -> bool:
 
 
 def path_key(path: str) -> str:
-    """Vergleichswert: gleich für alle Schreibweisen desselben Pfads.
+    """Vergleichswert für verschiedene Schreibweisen desselben Pfads.
 
     Windows unterscheidet weder ``/`` und ``\\`` noch Groß- und Kleinschreibung.
     """
