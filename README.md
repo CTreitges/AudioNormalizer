@@ -15,7 +15,7 @@ Ein Werkzeug zur Normalisierung von Audio-Dateien mit Fokus auf **höchste Klang
 - **Originaldateien überschreiben**: optionaler Modus, der die Quelldateien direkt ersetzt (mit Pflicht-Backup) – so bleiben CuePoints, Loops und Beatgrids in Rekordbox erhalten.
 - **Metadaten- & Cover-Schutz**: bei FLAC/MP3/M4A bleiben Tags (Titel, Interpret, Album) **und das Album-Cover** erhalten (WAV im Rekordbox-Modus bewusst ohne Metadaten).
 - **Ganze Ordner am Stück**: rekursiv, mit **erhaltener Unterordner-Struktur**; Namenskonflikte werden vor dem Lauf erkannt, versteckte Dateien und der eigene Output früherer Läufe übersprungen.
-- **Viele Formate**: WAV, FLAC (verlustfrei) sowie MP3, M4A/AAC, OGG, Opus.
+- **Viele Formate**: WAV, FLAC (verlustfrei) sowie MP3, M4A (AAC, bei ALAC-Quelle verlustfrei ALAC), OGG, Opus.
 - **Automatische FFmpeg-Erkennung**: findet FFmpeg im PATH, an üblichen Orten oder nutzt die **mitgelieferte Binary** – in der Regel keine Konfiguration nötig.
 - **Multithreading**: mehrere Dateien werden parallel analysiert und verarbeitet.
 - **Atomares Schreiben**: Ergebnisse werden erst in eine temporäre Datei geschrieben und dann umbenannt – keine halbfertigen oder beschädigten Dateien bei Fehler/Abbruch.
@@ -149,7 +149,7 @@ Die gesamte Logik ist UI-frei und damit test- und scriptbar. Tests: `python -m p
 ## Technische Hinweise
 
 - **FFmpeg** wird automatisch erkannt; die gebündelte Binary (imageio-ffmpeg) enthält kein `ffprobe` – die Stream-Analyse fällt dann auf das Parsen von `ffmpeg -i` zurück.
-- **Bittiefe & Sample-Rate** verlustfreier Formate werden übernommen (24-bit-FLAC bleibt 24-bit). Bei Reduktion auf 16 bit wird Dither (triangular) angewandt.
+- **Bittiefe & Sample-Rate** verlustfreier Formate werden übernommen (24-bit-FLAC bleibt 24-bit, ALAC in M4A bleibt ALAC mit 16 oder 24 bit, auch mit `--format m4a`). Im Rekordbox-Modus sind es höchstens 96 kHz, auch bei ALAC. Bei Reduktion auf 16 bit wird Dither (triangular) angewandt.
 - **Opus** wird immer auf 48 kHz resampled (libopus-Vorgabe).
 - **Rekordbox-Modus** (Standard für WAV/FLAC): max. 24-bit/96 kHz, Standard-RIFF-WAV, WAV ohne Quell-Metadaten. Auf der Linux/macOS-Build wird die gebündelte FFmpeg-Binary bei Bedarf ausführbar gemacht.
 - **Abgeschnittene Quellen** werden als Fehler gemeldet und nicht angefasst, sofern die Datei ihre volle Länge angibt (unkomprimiertes WAV bis 2 GB, RF64, FLAC, MP3 mit Xing-Kopf, M4A). Fehlen dürfen höchstens 0,05 s, bei MP3 und M4A mit 44,1 kHz 0,24 s, bei niedrigeren Abtastraten bis 0,45 s. Bei OGG, Opus, AAC und MP3 ohne Kopf fällt es meist nicht auf.
@@ -162,6 +162,8 @@ Die gesamte Logik ist UI-frei und damit test- und scriptbar. Tests: `python -m p
 ### Unveröffentlicht
 
 **Behoben**
+- **ALAC wurde zu AAC:** Verlustfreie M4A-Dateien kamen verlustbehaftet heraus. Sie bleiben jetzt ALAC mit der Bittiefe der Quelle (16 oder 24 bit).
+- **Titel doppelt in der Liste**, wenn erst ein Ordner und dann dessen Unterordner gewählt wurde (Windows). Beim Überschreiben im Hybrid-Modus konnten sie doppelt verstärkt werden.
 - **Gleichnamige Tracks verschiedener Alben im selben Backup-Ordner:** Das zweite Original wurde ohne Sicherung überschrieben. Es wird jetzt zusätzlich gesichert.
 - **Abgebrochene Sicherungen galten als vollständig.** Kopien bekommen ihren Namen erst, wenn der Inhalt geprüft ist.
 - **Abgeschnittene Quelldateien** wurden als Erfolg gemeldet und ersetzten im Überschreiben-Modus das Original. Das fällt jetzt auch auf, wenn weniger als eine Sekunde fehlt oder Tags der Datei eine falsche Länge vortäuschen.

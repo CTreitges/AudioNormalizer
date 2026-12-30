@@ -160,6 +160,24 @@ def test_codec_args_lossy_formats():
     assert "libvorbis" in engine.build_codec_args(".ogg", AudioInfo(), True)
 
 
+@pytest.mark.parametrize("bits, sample_fmt, dithered",
+                         [(16, "s16p", True), (20, "s32p", False), (24, "s32p", False)])
+def test_codec_args_alac_source_stays_alac(bits, sample_fmt, dithered):
+    info = AudioInfo(codec_name="alac", channels=2, sample_rate=44100,
+                     bits_per_sample=bits, bit_rate=900000)
+    args = engine.build_codec_args(".m4a", info, dither=True)
+    assert args[args.index("-c:a") + 1] == "alac"
+    assert args[args.index("-sample_fmt") + 1] == sample_fmt
+    assert ("-dither_method" in args) is dithered
+    assert "-b:a" not in args
+
+
+def test_codec_args_alac_only_from_alac_and_only_in_m4a():
+    alac = AudioInfo(codec_name="alac", bits_per_sample=16)
+    assert "aac" in engine.build_codec_args(".aac", alac, True)
+    assert "aac" in engine.build_codec_args(".m4a", AudioInfo(codec_name="flac"), True)
+
+
 def test_codec_args_opus_does_not_force_sample_rate():
     # libopus akzeptiert nur 48/24/16/12/8 kHz -> Quell-SR (44100) darf nicht
     # erzwungen werden, sonst crasht FFmpeg.

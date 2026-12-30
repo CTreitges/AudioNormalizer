@@ -4,6 +4,7 @@ Testet die Verdrahtung, die in der Vergangenheit still gefehlt hat: dass die
 Ordner-Auswahl die Herkunft mitfuehrt und dass jedes fertige File in der Liste
 eine Rueckmeldung bekommt.
 """
+import ntpath
 import os
 from collections import Counter
 
@@ -68,6 +69,23 @@ def test_add_paths_keeps_folder_provenance(window, tmp_path):
     window.add_paths([str(root)])
     assert len(window.all_files) == 2
     assert set(window.file_bases.values()) == {str(root)}
+
+
+def test_folder_then_its_subfolder_adds_no_second_row(window, tmp_path):
+    """Zweite Auswahl in anderer Schreibweise: eine Zeile, erste Herkunft bleibt."""
+    root = _make_tree(tmp_path)
+    window.add_paths([str(root)])
+    window.add_paths([os.path.join(str(root), ".", "Album A")])
+    assert window.file_list.count() == len(window.all_files) == 2
+    assert set(window.file_bases.values()) == {str(root)}
+
+
+@pytest.mark.parametrize("second", ["C:/Musik/Album\\a.mp3", "c:\\musik\\album\\A.MP3"])
+def test_windows_spellings_of_one_file_give_one_row(window, monkeypatch, second):
+    monkeypatch.setattr("audionormalizer.batch.os.path", ntpath)
+    window.add_files(["C:/Musik\\Album\\a.mp3"])
+    window.add_files([second])
+    assert window.file_list.count() == len(window.all_files) == 1
 
 
 def test_list_shows_path_relative_to_selected_folder(window, tmp_path):

@@ -51,6 +51,14 @@ def _is_supported(name: str) -> bool:
     return not name.startswith(".") and name.lower().endswith(SUPPORTED_EXTS)
 
 
+def path_key(path: str) -> str:
+    """Vergleichswert für verschiedene Schreibweisen desselben Pfads.
+
+    Windows unterscheidet weder ``/`` und ``\\`` noch Groß- und Kleinschreibung.
+    """
+    return os.path.normcase(os.path.abspath(path))
+
+
 def collect_selection(paths: List[str]) -> Selection:
     """Sammelt Audiodateien aus Dateien/Ordnern (rekursiv, dedupe) MIT Herkunft.
 
@@ -63,10 +71,10 @@ def collect_selection(paths: List[str]) -> Selection:
     seen = set()
 
     def _add(p: str, base: str):
-        ap = os.path.abspath(p)
-        if ap in seen or not _is_supported(os.path.basename(p)):
+        key = path_key(p)
+        if key in seen or not _is_supported(os.path.basename(p)):
             return
-        seen.add(ap)
+        seen.add(key)
         found.append(p)
         bases[p] = base
 
