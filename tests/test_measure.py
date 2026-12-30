@@ -1,3 +1,4 @@
+import struct
 import subprocess
 
 import pytest
@@ -99,6 +100,15 @@ def test_float_wav_above_zero_is_not_clipped(tools, tmp_path):
     params = NormalizeParams(mode=Mode.PEAK, target_peak=-3.0)
     assert engine.normalize_file(src, out, params, tools).applied_gain_db == pytest.approx(-9, abs=0.1)
     assert measure_sample_peak(out, tools) == pytest.approx(-3, abs=0.1)
+
+
+def test_float_wav_with_an_infinite_sample_falls_back(tools, tmp_path):
+    data = struct.pack("<800f", *[0.5, float("inf")] * 400)
+    fmt = struct.pack("<HHIIHH", 3, 1, 8000, 32000, 4, 32)
+    src = tmp_path / "a.wav"
+    src.write_bytes(b"RIFF" + struct.pack("<I", 36 + len(data)) + b"WAVEfmt " + struct.pack("<I", 16)
+                    + fmt + b"data" + struct.pack("<I", len(data)) + data)
+    assert measure_sample_peak(str(src), tools) == 0.0
 
 
 def test_silent_float_wav_keeps_a_finite_peak(tools, tmp_path):

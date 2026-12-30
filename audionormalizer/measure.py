@@ -10,6 +10,7 @@ festen stderr-Fixtures unit-getestet werden können (kein FFmpeg im Test nötig)
 from __future__ import annotations
 
 import json
+import math
 import re
 import threading
 from typing import Optional
@@ -21,7 +22,7 @@ from .procutil import run_cancellable
 
 _RE_JSON = re.compile(r"\{[^{}]*\}", re.DOTALL)
 _RE_MAXVOL = re.compile(r"max_volume:\s*([\-\d.]+)\s*dB")
-_RE_PEAK_LEVEL = re.compile(r"Peak level dB:\s*([\-\d.]+)")
+_RE_PEAK_LEVEL = re.compile(r"Peak level dB:\s*(\S+)")
 
 
 def _extract_loudnorm_block(stderr: str) -> Optional[dict]:
@@ -133,7 +134,9 @@ def measure_sample_peak(
     peak = parse_volumedetect(err)
     if peak >= 0 and parse_ffmpeg_stream_info(err).codec_name.startswith("pcm_f"):
         # Context7: FFmpeg astats, measure_perchannel/measure_overall
-        return parse_astats_peak(_run_peak_filter(
+        exact = parse_astats_peak(_run_peak_filter(
             file_path, tools, "astats=measure_perchannel=none:measure_overall=Peak_level",
             cancel))
+        if math.isfinite(exact):  # ein kaputtes Sample kann unendlich sein
+            return exact
     return peak
